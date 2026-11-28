@@ -67,6 +67,15 @@ void main() {
   check('ten sam predykat dla echa formularza (pin, key, code)',
       AuditLog.secret('pin') && AuditLog.secret('key') && AuditLog.secret('code') && AuditLog.secret('kod') && AuditLog.secret('p_smtp_dsn'));
 
+  print('application secret fields (Ignis.start(secretFields:)):');
+  check('iban is stored before it is declared', AuditLog.describe({'iban': 'PL61-SECRET'}).contains('PL61-SECRET'));
+  AuditLog.extraSecrets = {'iban'};
+  check('declared field hidden in the audit log, any case',
+      AuditLog.describe({'iban': 'PL61-SECRET', 'IBAN': 'PL61-SECRET'}) == 'iban=(hidden) · IBAN=(hidden)');
+  check('same predicate for the form echo; exact name, not a fragment',
+      AuditLog.secret('Iban') && !AuditLog.secret('iban_country'));
+  AuditLog.extraSecrets = const {};
+
   print(errors == 0 ? 'WSZYSTKO OK' : 'BŁĘDÓW: $errors');
   if (errors > 0) throw StateError('$errors');
 }

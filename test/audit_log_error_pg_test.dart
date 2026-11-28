@@ -84,6 +84,16 @@ Future<void> main() async {
   final searched = await Db.asSystem(() => AuditLog.list(0, search: 'dobrze'));
   check('AuditLog.list (service, phrase) runs', searched.every((e) => e.result == 'ok'));
 
+  // % _ \ in the phrase are literals, not ILIKE wildcards (a trailing \ used to be an invalid pattern)
+  await Db.asSystem(() => AuditLog.save(service: 0, actor: login, location: '/admin/test-error', action: 'lit', detail: r'50%_x\'));
+  Future<int> found(String phrase) => Db.asSystem(() => AuditLog.count(0, all: true, actor: login, search: phrase));
+  check('phrase "%_" finds only the entry that contains it', await found('%_') == 1);
+  check(r'phrase "x\" finds it, "_" alone does not match any character', await found(r'x\') == 1 && await found('5_%') == 0);
+  // the panel uses list, not count — the same escaping there
+  Future<String> listed2(String phrase) async =>
+      (await Db.asSystem(() => AuditLog.list(0, all: true, actor: login, search: phrase))).map((e) => e.action).join(',');
+  check('AuditLog.list: the same literals', await listed2('%_') == 'lit' && await listed2(r'x\') == 'lit' && await listed2('5_%') == '');
+
   await Sessions.destroyAll(login);
   client.close(force: true);
   await server.close(force: true);

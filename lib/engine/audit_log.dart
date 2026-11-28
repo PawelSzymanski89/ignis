@@ -45,13 +45,16 @@ class AuditLog {
 
   static const _detailLimit = 500;
 
+  /// Exact lowercase field names the application adds to the secrets (`Ignis.start(secretFields:)`).
+  static Set<String> extraSecrets = const {};
+
   /// Whether the value of field [name] is a secret — shared by the audit log and the form echo
   /// ([PageEngine.prepareFormErrors]). Settings fields `p_<key>` by [Field.secret], not by name.
   static bool secret(String name) {
     final n = name.toLowerCase();
     if (name.startsWith('p_') && secretKeys.contains(name.substring(2))) return true;
     // `code` (TOTP) exactly — a fragment would also hide `code_postal`
-    return n == 'code' || n == 'kod' || _passwordLike.hasMatch(n) || _secrets.any(n.contains);
+    return n == 'code' || n == 'kod' || extraSecrets.contains(n) || _passwordLike.hasMatch(n) || _secrets.any(n.contains);
   }
 
   /// Form parameters in a form suitable for the audit log.
@@ -149,7 +152,7 @@ class AuditLog {
     }
     if (search.isNotEmpty) {
       conditions.add("d.occurred_at >= @since AND (d.location ILIKE @q OR d.action ILIKE @q OR d.detail ILIKE @q OR ${_authorExpr(all, 'd.')} ILIKE @q)");
-      pairs['q'] = '%$search%';
+      pairs['q'] = _pattern(search);
       pairs['since'] = _searchFrom();
     }
     final r = await (await Db.connect()).execute(
@@ -174,6 +177,9 @@ class AuditLog {
   static const searchDays = 30;
   static String _searchFrom() => DateTime.now().subtract(const Duration(days: searchDays)).toIso8601String();
 
+  /// The phrase as a literal: `%`, `_` and `\` in it are not ILIKE wildcards (the escaping of `Listing.pattern`).
+  static String _pattern(String s) => '%${s.replaceAllMapped(RegExp(r'[%_\\]'), (m) => '\\${m[0]}')}%';
+
   /// Exact entry count — `count(*)` after the filter; the panel does not use it (paging by id).
   static Future<int> count(int service, {bool all = false, String actor = '', String search = ''}) async {
     final conditions = <String>[];
@@ -188,7 +194,7 @@ class AuditLog {
     }
     if (search.isNotEmpty) {
       conditions.add('occurred_at >= @since AND (location ILIKE @q OR action ILIKE @q OR detail ILIKE @q OR ${_authorExpr(all)} ILIKE @q)');
-      pairs['q'] = '%$search%';
+      pairs['q'] = _pattern(search);
       pairs['since'] = _searchFrom();
     }
     final r = await (await Db.connect()).execute(

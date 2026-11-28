@@ -31,8 +31,8 @@ Future<void> main() async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) => Engine.guarded(req, () => Engine.handle(req)));
   final client = HttpClient();
-  Future<int> post(String? cookie, String? field) async {
-    final q = await client.open('POST', '127.0.0.1', server.port, '/csrf-x');
+  Future<int> post(String? cookie, String? field, {String query = ''}) async {
+    final q = await client.open('POST', '127.0.0.1', server.port, '/csrf-x$query');
     q.headers.contentType = ContentType('application', 'x-www-form-urlencoded');
     if (cookie != null) q.headers.set('cookie', '${Engine.csrfCookie}=$cookie');
     q.write(Uri(queryParameters: {'csrf': ?field}).query);
@@ -47,6 +47,10 @@ Future<void> main() async {
   check('empty field → 403', await post('tok-053-abc', '') == 403);
   check('no field → 403', await post('tok-053-abc', null) == 403);
   check('no cookie → 403', await post(null, 'tok-053-abc') == 403);
+  // a URL ends up in proxy logs and Referer — the token counts only from the body
+  check('token only in the query → 403', await post('tok-053-abc', null, query: '?csrf=tok-053-abc') == 403);
+  check('…and a query copy does not break the body token',
+      await post('tok-053-abc', 'tok-053-abc', query: '?csrf=tok-053-abc') == 200);
   client.close(force: true);
   await server.close(force: true);
   print('\nALL PASSED');

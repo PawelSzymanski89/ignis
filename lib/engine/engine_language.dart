@@ -18,7 +18,7 @@ String _requestLanguage(HttpRequest req) {
   } catch (_) {
     // broken %-encoding — the error page must go out anyway
   }
-  return I18n.pick(param: param, cookieValue: cookie, acceptLanguage: req.headers.value('accept-language'));
+  return I18n.pick(param: param, cookieValue: cookie, acceptLanguage: Engine._header(req, 'accept-language'));
 }
 
 void _pageLanguage(PageEngine page, String? param, Map<String, String> cookies, String? acceptLanguage) {

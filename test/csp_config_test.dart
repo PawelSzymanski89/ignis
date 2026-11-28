@@ -53,9 +53,18 @@ Future<void> main() async {
     ("'unsafe-inline' in script-src", {'script-src': ["'unsafe-inline'"]}),
     ("'unsafe-eval' in script-src", {'script-src': ["'unsafe-eval'"]}),
     ("'unsafe-eval' in script-src-elem", {'script-src-elem': ["'unsafe-eval'"]}),
+    for (final s in ['*', '*:443', 'data:', 'blob:', 'https:', 'http:', 'https://*', 'https://*/', 'https://*:443/js/', '*/js/'])
+      ('$s in script-src', {'script-src': [s]}),
+    ('data: in script-src-elem', {'script-src-elem': ['data:']}),
   ]) {
     check('rejected: $what', rejects(extra));
   }
+  check('named hosts in script-src still accepted',
+      Engine.buildCsp({
+        'script-src': ['https://cdn.example.com', 'https://*.example.com', 'cdn.example.com', 'localhost:8080', 'localhost:*',
+            'https://cdn.example.com/js/'],
+      }).contains("script-src 'self' https://cdn.example.com https://*.example.com cdn.example.com localhost:8080 localhost:* "
+          'https://cdn.example.com/js/;'));
 
   Engine.csp = merged;
   check('layout <meta> gets the same policy without frame-ancestors',

@@ -6,6 +6,8 @@
 part of 'engine.dart';
 
 /// HSTS only on request (`IGNIS_HSTS=1`): enabled behind a proxy without TLS it would lock the domain for a year.
+/// No `includeSubDomains`: the node serves many tenant domains and cannot vouch for their other subdomains
+/// (mail, a legacy HTTP host) — the proxy sets it per domain.
 final _hsts = Platform.environment['IGNIS_HSTS'] == '1';
 
 void _securityHeaders(HttpHeaders h) {
@@ -37,6 +39,9 @@ const _cspDirectives = {
 final _cspKeyword = RegExp(r"^'(self|unsafe-inline|unsafe-eval|wasm-unsafe-eval|strict-dynamic|"
     r"unsafe-hashes|report-sample|(nonce|sha256|sha384|sha512)-[A-Za-z0-9+/_=-]+)'$");
 final _cspHost = RegExp(r'^[A-Za-z0-9.*:/_%~+@\[\]-]+$');
+// a scheme alone (`data:`, `https:`) or a bare `*` host, with or without a port and a path (`https://*/js/`) —
+// in a script directive as good as 'unsafe-inline'
+final _cspAnyHost = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*:(//\*(:[0-9*]+)?(/.*)?)?|\*(:[0-9*]+)?(/.*)?)$');
 
 String _buildCsp(Map<String, List<String>> extra) {
   final policy = {for (final e in _cspBase.entries) e.key: [...e.value]};
@@ -46,7 +51,7 @@ String _buildCsp(Map<String, List<String>> extra) {
       if (!_cspKeyword.hasMatch(s) && !_cspHost.hasMatch(s)) {
         throw ArgumentError.value(s, 'extraCsp[$name]', 'invalid CSP source');
       }
-      if (name.startsWith('script-src') && (s == "'unsafe-inline'" || s == "'unsafe-eval'")) {
+      if (name.startsWith('script-src') && (s == "'unsafe-inline'" || s == "'unsafe-eval'" || _cspAnyHost.hasMatch(s))) {
         throw ArgumentError.value(s, 'extraCsp[$name]', 'not allowed in script directives');
       }
       final list = policy[name] ??= [];

@@ -193,6 +193,8 @@ class Ignis {
   /// [templates] — app template directories (they win over the package).
   /// [appAssets] — app static directories under `/assets/`, searched before `IGNIS_ASSETS`.
   /// [extraCsp] — sources added to the base Content-Security-Policy per directive ([Engine.buildCsp]).
+  /// [secretFields] — exact form field names (any case) kept out of the audit log and the form echo, on top of
+  /// the name heuristic ([AuditLog.secret]) — e.g. `iban`, `cvv`.
   static Future<void> start(
       {IgnisRegistry? registry,
       List<String> templates = const [],
@@ -208,8 +210,10 @@ class Ignis {
       String? homePage,
       String? errorBackUrl,
       Map<String, List<String>> extraCsp = const {},
+      List<String> secretFields = const [],
       String i18n = 'i18n'}) async {
     Engine.csp = Engine.buildCsp(extraCsp);
+    AuditLog.extraSecrets = {for (final f in secretFields) f.toLowerCase()};
     Ignis.permissions = permissions;
     Ignis.settingsSections = settingsSections;
     Ignis.mounts = mounts;
@@ -218,7 +222,8 @@ class Ignis {
     Ignis.redirects = redirects;
     Ignis.homePage = homePage;
     final env = Platform.environment;
-    final port = int.parse(env['IGNIS_PORT'] ?? '8080');
+    // min 0: port 0 (an ephemeral port) keeps working
+    final port = Engine.parseEnvInt('IGNIS_PORT', env['IGNIS_PORT'], 8080, min: 0);
     final node = env['IGNIS_NODE'] ?? 'node';
     Renderer.paths = [...templates, Renderer.packageTemplates];
     // [languages] — the first is the default; the app's `[i18n]/<language>.json` files.
@@ -235,6 +240,7 @@ class Ignis {
     Engine.shortDeadline = Duration(seconds: envInt('IGNIS_SHORT_TIMEOUT_S', env['IGNIS_SHORT_TIMEOUT_S'], 15));
     Db.bcryptWorkers = envInt('IGNIS_BCRYPT_THREADS', env['IGNIS_BCRYPT_THREADS'], Platform.numberOfProcessors);
     Storage.transferDeadline = Duration(seconds: envInt('IGNIS_S3_TIMEOUT_S', env['IGNIS_S3_TIMEOUT_S'], 60));
+    envInt('IGNIS_REDIS_PORT', env['IGNIS_REDIS_PORT'], 6379); // Redis connects lazily — a bad port stops the node here
     final proxiesError = trustedProxiesError(env);
     if (proxiesError != null) throw StateError(proxiesError);
     final tlsError = backendTlsError(env);
@@ -432,12 +438,13 @@ Future<void> _sendFile(HttpRequest req, File f, String mime, String etag, String
   res.headers
     ..set(HttpHeaders.etagHeader, etag)
     ..set(HttpHeaders.varyHeader, 'Accept-Encoding');
-  if (req.headers.value(HttpHeaders.ifNoneMatchHeader) == etag) {
+  // joined, not value(): value() throws on a header sent as two lines
+  if (req.headers[HttpHeaders.ifNoneMatchHeader]?.join(', ') == etag) {
     res.statusCode = HttpStatus.notModified;
     return;
   }
   final gz = _isText(mime) &&
-      (req.headers.value(HttpHeaders.acceptEncodingHeader) ?? '').split(',').any((e) => e.trim().startsWith('gzip'));
+      (req.headers[HttpHeaders.acceptEncodingHeader]?.join(',') ?? '').split(',').any((e) => e.trim().startsWith('gzip'));
   if (gz) res.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
   if (req.method == 'HEAD') return;
   if (!gz) return res.addStream(f.openRead());
@@ -477,11 +484,12 @@ Future<void> serveMount(HttpRequest req, Mount m) async {
       return;
     }
     final f = File('${m.catalog}/$relative');
-    final st = req.method == 'GET' || req.method == 'HEAD' ? await f.stat() : null;
-    if (st == null) {
+    final get = req.method == 'GET' || req.method == 'HEAD';
+    // the path check comes first: a path with `..` never reaches the file system
+    final st = get && relative.isNotEmpty && !relative.contains('..') ? await f.stat() : null;
+    if (!get) {
       res.statusCode = HttpStatus.methodNotAllowed;
-    } else if (relative.isEmpty || relative.contains('..') ||
-        st.type != FileSystemEntityType.file) {
+    } else if (st == null || st.type != FileSystemEntityType.file) {
       res.statusCode = HttpStatus.notFound;
     } else {
       final mime = assetMime(relative);

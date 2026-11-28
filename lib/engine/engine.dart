@@ -227,8 +227,9 @@ class Engine {
   static String get cspMeta => csp.replaceFirst(RegExp(r"; frame-ancestors [^;]*$"), '');
 
   /// The base policy plus [extra] sources per directive (e.g. `{'img-src': ['https://cdn.example.com']}`).
-  /// Throws [ArgumentError] on an unknown directive, a malformed source, `'none'`, or
-  /// `'unsafe-inline'`/`'unsafe-eval'` in a `script-src*` directive (`'wasm-unsafe-eval'` is allowed).
+  /// Throws [ArgumentError] on an unknown directive, a malformed source, `'none'`, or — in a `script-src*`
+  /// directive — `'unsafe-inline'`, `'unsafe-eval'`, a scheme-only source (`data:`, `blob:`, `https:`) or a
+  /// bare `*` host (`'wasm-unsafe-eval'` is allowed).
   static String buildCsp(Map<String, List<String>> extra) => _buildCsp(extra);
 
   /// Id of the current request (from `guarded`), or null outside a request.
@@ -306,7 +307,7 @@ class Engine {
       // The probe answers only loopback and a trusted proxy (by socket address, not by Host) —
       // everyone else does not learn the state of the database, Redis or the node name.
       if (!probeAllowed(req.connectionInfo?.remoteAddress.address ?? '',
-          req.headers.value('X-Forwarded-For'), trustedProxies)) {
+          _header(req, 'X-Forwarded-For'), trustedProxies)) {
         res.statusCode = HttpStatus.notFound;
         await res.close();
         return false;
@@ -330,7 +331,7 @@ class Engine {
     // and the first panel page sent the user back to sign-in, because the
     // "this is not the panel" barrier has no way to explain itself. We redirect to where
     // the panel actually is.
-    if (!r.context.panel && r.path.startsWith('/admin')) {
+    if (!r.context.panel && (r.path == '/admin' || r.path.startsWith('/admin/'))) {
       final target = 'https://admin.${r.context.domain}${r.path}';
       res.statusCode = HttpStatus.movedTemporarily;
       res.headers.set(HttpHeaders.locationHeader, target);
@@ -350,8 +351,8 @@ class Engine {
   static Future<bool> _preflightAndMethod(_Request r) async {
     final req = r.req, res = r.res, meta = r.route!.meta;
     if (meta.cors && req.method == 'OPTIONS') {
-      await preflightWithGate(res.headers, meta, req.headers.value('origin'),
-          req.headers.value('access-control-request-headers'), req.uri);
+      await preflightWithGate(res.headers, meta, _header(req, 'origin'),
+          _header(req, 'access-control-request-headers'), req.uri);
       res.statusCode = HttpStatus.noContent;
       await res.close();
       return false;
@@ -376,9 +377,10 @@ class Engine {
     // Collect the input: parameters (query+form) and cookies.
     req.uri.queryParameters.forEach((k, v) => r.params[k] = v);
     extraParams?.forEach((k, v) => r.params[k] = v);
+    r.params.remove('csrf'); // the token counts only from the body: a URL ends up in proxy logs and Referer
     // Client address for attempt limits — XFF only from a trusted proxy (client_ip.dart).
     r.ip = clientAddress(req.connectionInfo?.remoteAddress.address ?? 'unknown',
-        req.headers.value('X-Forwarded-For'), trustedProxies);
+        _header(req, 'X-Forwarded-For'), trustedProxies);
 
     // cookies BEFORE the body: an upload without the CSRF / session cookie is rejected without reading 16 MB (FIX-3)
     // API routes skip CSRF, so they never see the credentials a browser attaches on its own
@@ -422,7 +424,7 @@ class Engine {
       await apiError(r.res, HttpStatus.requestEntityTooLarge);
       return false;
     }
-    final gzipped = (req.headers.value(HttpHeaders.contentEncodingHeader) ?? '').trim().toLowerCase() == 'gzip';
+    final gzipped = (_header(req, HttpHeaders.contentEncodingHeader) ?? '').trim().toLowerCase() == 'gzip';
     try {
       final inflateLimit = max ?? 8 * 1024 * 1024;
       if (route.meta.binary) {
@@ -587,7 +589,7 @@ class Engine {
     if (!r.apiRoute) {
       page.put('csrf', r.csrf); // available in templates as {{csrf}}
       if (r.newCsrf) page.setCookie(csrfCookie, r.csrf, httpOnly: true);
-      pageLanguage(page, r.params['lang'], r.cookies, req.headers.value('accept-language'));
+      pageLanguage(page, r.params['lang'], r.cookies, _header(req, 'accept-language'));
     }
     return page;
   }
@@ -626,7 +628,7 @@ class Engine {
         page.prepareFormErrors();
         // htmx asks for the content only — it already has the panel shell (menu, topbar).
         // The same page template serves both cases, only the parent differs.
-        page.put('layout', layoutFor(r.req.headers.value));
+        page.put('layout', layoutFor((name) => _header(r.req, name)));
         page.write(Renderer.render(page.meta.template, page.model));
         await page.doAfterProcess();
       }
@@ -730,6 +732,9 @@ static String errorDescription(int code) => switch (code) {
     h.forEach((k, v) => m[k.toLowerCase()] = v.join(', '));
     return m;
   }
+
+  /// One request header; repeated lines joined like [_headerMap] — `HttpHeaders.value()` throws on them.
+  static String? _header(HttpRequest req, String name) => req.headers[name]?.join(', ');
 
   /// Error page in the panel theme. When rendering fails (e.g. a missing template),
   /// we fall back to bare HTML — the error page must not cause an error itself.
