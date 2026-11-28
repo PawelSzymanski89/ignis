@@ -125,7 +125,7 @@ class SettingsPage extends AdminPage {
       return back('/admin/settings', message: t('ignis.msg.settings.unknown_field'), type: 'danger');
     }
     await Permissions.saveSetting(context.service, key, '');
-    return back('/admin/settings?s=${get('section') ?? 'general'}',
+    return back('/admin/settings?s=${Uri.encodeQueryComponent(get('section') ?? 'general')}',
         message: t('ignis.msg.settings.creds_deleted'), type: 'warning');
   }
 

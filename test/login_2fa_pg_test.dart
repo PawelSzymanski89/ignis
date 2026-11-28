@@ -184,6 +184,31 @@ Future<void> main(List<String> args) async {
       sw.elapsed >= CustomerAccounts.accountDelay && hAttack.contains('Wrong username or password'));
   await Redis.delMany([rl, rlAccount]);
 
+  // step two repeats the service barrier: a half-token of a service-7 account gives no session on the platform host,
+  // and is refused before the attempt counters (valid code, matching epoch — only the service differs)
+  const foreign7 = 'totpforeign';
+  final secret7 = Totp.newSecret();
+  final epoch7 = await Db.asSystem(() async {
+    final c = await Db.connect();
+    await c.execute(Sql.named('DELETE FROM users WHERE username=@u'), parameters: {'u': foreign7});
+    await c.execute(Sql.named("INSERT INTO users (username, pass_hash, realm, service) VALUES (@u, 'x', 'staff', 7)"),
+        parameters: {'u': foreign7});
+    await Permissions.setTotp(foreign7, secret7);
+    return (await c.execute(Sql.named('SELECT session_epoch FROM users WHERE username=@u'), parameters: {'u': foreign7}))
+        .first[0] as int;
+  });
+  await Redis.delMany(['2fa-fail:$foreign7', '2fa-last:$foreign7']);
+  final half7 = await Sessions.halfSession(foreign7, epoch: epoch7);
+  final (_, _, sForeign) = await post({'step2': half7, 'code': Totp.code(secret7)!});
+  final okRows = await Db.asSystem(() async => (await (await Db.connect()).execute(
+          "SELECT count(*) FROM audit_log WHERE actor = 'totpforeign' AND action = 'login_2fa' AND result = 'ok'"))
+      .first[0] as int);
+  check('step 2 with a half-token of another service: no session, no login_2fa ok entry', sForeign == null && okRows == 0);
+  check('…the half-token is burned and the account counter untouched',
+      await Sessions.awaitingCode(half7) == null && await Redis.get('2fa-fail:$foreign7') == null);
+  await Db.asSystem(() async =>
+      (await Db.connect()).execute(Sql.named('DELETE FROM users WHERE username=@u'), parameters: {'u': foreign7}));
+
   client.close(force: true);
   await server.close(force: true);
   print('\nALL PASSED');

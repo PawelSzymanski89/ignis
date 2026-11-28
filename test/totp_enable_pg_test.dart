@@ -88,8 +88,12 @@ Future<void> main() async {
       kb == 200 && hb.contains('The password does not match') && await column(login) == '');
   final other = await Db.asSystem(() => Sessions.create(login));
   final old = session;
+  final code = Totp.code(secret)!;
   final (_, _, l1) = await post(
-      {'triggerAction': 'totp_enable', 'secret': planted, 'code': Totp.code(secret)!, 'password_confirm': 'Haslo-testowe-123'});
+      {'triggerAction': 'totp_enable', 'secret': planted, 'code': code, 'password_confirm': 'Haslo-testowe-123'});
+  // the enrolment code is recorded as consumed — sign-in rejects a counter <= the one under 2fa-last:
+  check('the enrolment code cannot pass sign-in again (2fa-last: holds its counter)',
+      await Redis.get('2fa-last:$login') == '${Totp.codeCounter(secret, code)}');
   check('włączone sekretem z serwera, nie z formularza',
       l1.contains('flash_type=success') && await Db.asSystem(() => Permissions.totpSecret(login)) == secret);
   check('po włączeniu pozostałe sesje zamknięte, bieżąca odnowiona',

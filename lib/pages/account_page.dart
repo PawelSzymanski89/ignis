@@ -81,11 +81,15 @@ class AccountPage extends AdminPage {
       put('code_error', t('ignis.msg.account.wrong_password'));
       return true;
     }
-    if (!Totp.matches(secret, get('code') ?? '')) {
+    final counter = Totp.codeCounter(secret, get('code') ?? '');
+    if (counter == null) {
       _newSecret = secret;
       put('code_error', t('ignis.msg.account.wrong_code'));
       return true;
     }
+    // replay: same key and TTL as LoginPage._consumeCounter, written BEFORE the factor goes live — a Redis error
+    // enables nothing. A plain SET, not its compare: a counter left by a factor disabled a moment ago must not block this.
+    await Redis.setEx('2fa-last:$login', '$counter', 3 * Totp.stepSeconds);
     await Permissions.setTotp(login, secret);
     await Redis.del(_pendingKey);
     // sessions opened with the password alone (including possibly hijacked ones) end; this one gets a new token

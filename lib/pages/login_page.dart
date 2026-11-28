@@ -124,6 +124,13 @@ class LoginPage extends PageEngine {
       return true;
     }
     final (user, epoch) = awaiting;
+    // Same barrier as step one, before the counters: a half-token of another service's account is worth nothing here.
+    if (await Db.accountService(user) != context.service) {
+      await Sessions.endAwaiting(token);
+      await _trace(await _author(user), 'login_2fa', 'denied', detail: 'account of another service');
+      put('error', t('ignis.msg.login.expired'));
+      return true;
+    }
     // A code has six digits and thirty seconds of life, so without an attempt limit
     // guessing is realistic: 5 shots per token and that's it.
     if (await CustomerAccounts.overLimit('2fa-attempt:${Sessions.hashToken(token)}', 5, 300)) {
