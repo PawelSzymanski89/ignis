@@ -10,7 +10,7 @@
 //  server (-ERR, -NOAUTH …, a RedisError) goes to the caller and keeps the connection.
 //
 //  Environment: IGNIS_REDIS_HOST (required), IGNIS_REDIS_PORT (6379),
-//               IGNIS_REDIS_PASS, IGNIS_REDIS_TLS (1 = TLS).
+//               IGNIS_REDIS_PASS, IGNIS_REDIS_USER (ACL user; unset = `default`), IGNIS_REDIS_TLS (1 = TLS).
 // ============================================================================
 
 import 'dart:async';
@@ -19,6 +19,7 @@ import 'dart:io';
 import 'package:redis/redis.dart';
 
 import 'crypto.dart';
+import 'engine.dart';
 
 class Redis {
   static RedisConnection? _rc;
@@ -38,13 +39,14 @@ class Redis {
     final env = Platform.environment;
     final rc = RedisConnection();
     final host = env['IGNIS_REDIS_HOST'] ?? (throw StateError('Missing IGNIS_REDIS_HOST'));
-    final port = int.parse(env['IGNIS_REDIS_PORT'] ?? '6379');
+    final port = Engine.parseEnvInt('IGNIS_REDIS_PORT', env['IGNIS_REDIS_PORT'], 6379);
     // TLS with certificate verification (system CAs) when IGNIS_REDIS_TLS=1 (SEC-A-18)
     final cmd = await (env['IGNIS_REDIS_TLS'] == '1' ? rc.connectSecure(host, port) : rc.connect(host, port))
         .timeout(_limit);
     final pass = env['IGNIS_REDIS_PASS'];
     if (pass != null && pass.isNotEmpty) {
-      await cmd.send_object(['AUTH', pass]).timeout(_limit);
+      final user = env['IGNIS_REDIS_USER'] ?? '';
+      await cmd.send_object(['AUTH', if (user.isNotEmpty) user, pass]).timeout(_limit);
     }
     _rc = rc;
     _cmd = cmd;

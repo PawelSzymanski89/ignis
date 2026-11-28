@@ -196,7 +196,8 @@ class ServeFilePage extends PageEngine {
       header('Content-Type', type);
       // the key does not change, but a deleted file must not live in the browser and CDN cache for a year
       header('Cache-Control', 'public, max-age=86400');
-      if (!type.startsWith('image/')) header('Content-Disposition', 'attachment');
+      // SVG is a document, not a picture: opened directly it would show uploaded markup under the service domain
+      if (!type.startsWith('image/') || type == 'image/svg+xml') header('Content-Disposition', 'attachment');
       // A user file never runs a script in the panel origin: SVG/PDF/HTML
       // opened directly get a sandbox (in <img> there are no scripts anyway).
       header('Content-Security-Policy', 'sandbox');

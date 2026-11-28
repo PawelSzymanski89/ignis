@@ -67,6 +67,17 @@ Future<void> main(List<String> a) async {
     out = await start({'IGNIS_TRUSTED_PROXIES': 'none', key: ' 120 '});
     check('$key=" 120 " (trimmed) gets past the check', out.contains('START FAILED') && !out.contains(key) && out.contains('IGNIS_DB_HOST'));
   }
+  for (final bad in ['80O', '-1']) {
+    out = await start({'IGNIS_TRUSTED_PROXIES': 'none', 'IGNIS_PORT': bad});
+    check('IGNIS_PORT=$bad stops the start', out.contains('START FAILED') && out.contains('IGNIS_PORT=$bad'));
+  }
+  out = await start({'IGNIS_TRUSTED_PROXIES': 'none', 'IGNIS_PORT': '0'});
+  check('IGNIS_PORT=0 (ephemeral port) gets past the check', !out.contains('IGNIS_PORT') && out.contains('IGNIS_DB_HOST'));
+  // read when the pool is built, before any connection — db.invalid is never reached
+  for (final (key, bad) in [('IGNIS_DB_PORT', '543Z'), ('IGNIS_DB_POOL', '0'), ('IGNIS_DB_POOL', '-1')]) {
+    out = await start({'IGNIS_TRUSTED_PROXIES': 'none', 'IGNIS_DB_HOST': 'db.invalid', 'IGNIS_DB_PASS': 'x', key: bad});
+    check('$key=$bad stops the start', out.contains('START FAILED') && out.contains('$key=$bad'));
+  }
   final p = Engine.parseEnvInt;
   check('parseEnvInt: unset / blank → default', p('X', null, 7) == 7 && p('X', '  ', 7) == 7);
   check('parseEnvInt: " 120 " → 120', p('X', ' 120 ', 7) == 120);

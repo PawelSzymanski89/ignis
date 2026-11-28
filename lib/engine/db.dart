@@ -26,6 +26,7 @@ import 'dart:math';
 import 'package:bcrypt/bcrypt.dart';
 import 'package:postgres/postgres.dart';
 
+import 'engine.dart';
 import 'i18n.dart';
 
 /// Database session as seen by domain code. Three variants, one API:
@@ -523,7 +524,7 @@ class Db {
       [
         Endpoint(
           host: _required('IGNIS_DB_HOST'),
-          port: int.parse(env['IGNIS_DB_PORT'] ?? '5432'),
+          port: Engine.parseEnvInt('IGNIS_DB_PORT', env['IGNIS_DB_PORT'], 5432),
           database: env['IGNIS_DB_NAME'] ?? 'ignis',
           username: env['IGNIS_DB_USER'] ?? 'ignis',
           password: _required('IGNIS_DB_PASS'),
@@ -533,7 +534,7 @@ class Db {
         // A request holds a connection from the FIRST query until processing ends (transaction with the RLS
         // context), so the pool size is the limit of concurrent requests in the database. bcrypt and storage transfers
         // give it back earlier (Db.release / Db.commit).
-        maxConnectionCount: int.parse(env['IGNIS_DB_POOL'] ?? '16'),
+        maxConnectionCount: Engine.parseEnvInt('IGNIS_DB_POOL', env['IGNIS_DB_POOL'], 16),
         // also the limit for waiting on a free pool connection — a full pool gives an error, not an endless queue
         connectTimeout: const Duration(seconds: 5),
         queryTimeout: const Duration(seconds: 30),

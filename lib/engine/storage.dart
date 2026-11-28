@@ -26,6 +26,7 @@ import 'package:minio/minio.dart';
 import 'package:postgres/postgres.dart' show Sql;
 
 import 'db.dart';
+import 'engine.dart';
 
 class FileEntry {
   FileEntry(this.id, this.key, this.name, this.path, this.type, this.size,
@@ -67,7 +68,7 @@ class Storage {
       ? throw StateError('File storage disabled (no IGNIS_S3_HOST) — file operations unavailable')
       : Minio(
         endPoint: _required('IGNIS_S3_HOST'),
-        port: int.parse(Platform.environment['IGNIS_S3_PORT'] ?? '9000'),
+        port: Engine.parseEnvInt('IGNIS_S3_PORT', Platform.environment['IGNIS_S3_PORT'], 9000),
         accessKey: _required('IGNIS_S3_KEY'),
         secretKey: _required('IGNIS_S3_SECRET'),
         // HTTPS with certificate verification when IGNIS_S3_SSL=1 (traffic outside the private network; SEC-A-18)
@@ -367,10 +368,11 @@ class Storage {
   }
 
   /// Stream of the object content — for serving the file to a client. A key outside [service]
-  /// ([allowed]) throws [StorageException].
+  /// ([allowed]) throws [StorageException]. The wait for the object (the response headers) has
+  /// [transferDeadline]; the body stream that follows does not.
   static Future<Stream<List<int>>> read(String key, int service) async {
     if (!allowed(key, service)) throw const StorageException('ignis.msg.storage.no_file', 'No such file.');
-    return await client.getObject(bucket, key);
+    return await client.getObject(bucket, key).timeout(transferDeadline);
   }
 
   /// Object key of service [service]: the `t<service>/` prefix must match, otherwise customer N's file

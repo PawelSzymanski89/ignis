@@ -67,6 +67,25 @@ Future<void> main() async {
   check('short stream → connection dropped (status $shortStatus, $shortGot B, error $shortErr)',
       shortErr != null && shortGot < 100);
 
+  // headers: only a raster image is shown inline; SVG is a document and downloads (type and sandbox stay)
+  ServeFilePage.read = (k, s) async => Stream.value(List.filled(10, 1));
+  Future<HttpHeaders> headers(String ext) async {
+    final client = HttpClient();
+    final r = await (await client.get('127.0.0.1', server.port, '/files?k=${_key.replaceAll('.png', ext)}')).close();
+    await r.drain<void>();
+    client.close(force: true);
+    return r.headers;
+  }
+
+  final svg = await headers('.svg');
+  check('.svg → Content-Disposition: attachment, image/svg+xml, CSP sandbox',
+      svg.value('content-disposition') == 'attachment' &&
+          svg.value('content-type') == 'image/svg+xml' &&
+          svg.value('content-security-policy') == 'sandbox');
+  final png = await headers('.png');
+  check('.png → inline (no Content-Disposition), CSP sandbox',
+      png.value('content-disposition') == null && png.value('content-security-policy') == 'sandbox');
+
   await server.close(force: true);
   print('\nALL PASSED');
   exit(0);
