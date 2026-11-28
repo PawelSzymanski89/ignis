@@ -83,7 +83,7 @@ class CustomerAccounts {
   /// Password set by an admin — creates the account or replaces the password and ends the customer's sessions.
   static Future<String?> setPassword(int service, String email, String password) async {
     final e = email.trim().toLowerCase();
-    if (!validEmail(e)) return 'Podaj poprawny adres e-mail.';
+    if (!validEmail(e)) return 'Enter a valid e-mail address.';
     final b = passwordError(password);
     if (b != null) return b;
     final h = await Db.bcrypt(() => Db.hashPassword(password));
@@ -132,15 +132,16 @@ class CustomerAccounts {
     _warnEmptyIp(ip);
     final e = email.trim().toLowerCase();
     if (!validEmail(e)) return null;
-    if (await overLimit('rl:reset:ip:${rateLimitAddress(ip)}', 10, 3600) ||
+    if (await overLimit('rl:reset:ip:${Sessions.hashToken(rateLimitAddress(ip))}', 10, 3600) ||
         await overLimit('rl:reset:${Sessions.hashToken('$service|$e')}', 3, 900)) {
       return null;
     }
     final h = await _accountHash(service, e);
-    if (h == null) return null;
     final t = _token();
-    await Redis.setEx(resetKey(t), jsonEncode([service, e, passwordFingerprint(h)]), resetTtl.inSeconds);
-    return t;
+    // the same Redis write for an unknown address — response time does not reveal the account. That token is never
+    // returned, and its empty fingerprint matches no account (a real one has 16 characters).
+    await Redis.setEx(resetKey(t), jsonEncode([service, e, h == null ? '' : passwordFingerprint(h)]), resetTtl.inSeconds);
+    return h == null ? null : t;
   }
 
   /// Account e-mail from a valid reset token, or null (bad, used, expired, another service, password already changed).
@@ -197,7 +198,7 @@ class CustomerAccounts {
     if (!validEmail(e)) return (null, passwordMessage); // garbage does not create keys in Redis
     // address first (30 / 5 min), then the account+address pair (5 / 5 min) — like panel sign-in
     final a = rateLimitAddress(ip);
-    if (await overLimit('rl:clogin:ip:$a', 30, 300) ||
+    if (await overLimit('rl:clogin:ip:${Sessions.hashToken(a)}', 30, 300) ||
         await overLimit('rl:clogin:${Sessions.hashToken('$service|$e|$a')}', 5, 300)) {
       return (null, limitMessage);
     }

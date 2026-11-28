@@ -52,7 +52,9 @@ bool _private(InternetAddress a) {
 }
 
 /// Client address: [connection] (socket address), and when that is a trusted proxy —
-/// the first [xff] entry from the right outside [trusted].
+/// the first [xff] entry from the right outside [trusted]; when every entry is trusted — the leftmost one
+/// (the farthest hop). So [trusted] lists proxies only, never a network clients are in: whoever connects
+/// from a trusted address writes their own client address.
 String clientAddress(String connection, String? xff, List<String> trusted) {
   if (!_warned) {
     final o = proxyWarning(connection, xff, trusted);
@@ -80,7 +82,7 @@ bool probeAllowed(String connection, String? xff, List<String> trusted) {
 
 /// Address for attempt-limit keys: IPv6 truncated to /64 (what one subscriber gets — the full address
 /// gave them 2^64 fresh counters), IPv4 in canonical form, non-addresses unchanged. One client → one key
-/// in every spelling: IPv4-mapped (`::ffff:10.0.0.1`, `::FFFF:a00:1` — what a dual-stack socket reports)
+/// in every spelling: IPv4-mapped (`::ffff:10.0.0.1` — what a dual-stack socket reports — or `::FFFF:a00:1`)
 /// counts as plain IPv4, the zone (`%eth0`), `[…]` and a port (`1.2.3.4:5678`, `[::1]:443` from some proxies) are dropped.
 String rateLimitAddress(String ip) {
   final a = _canonicalBytes(ip);
@@ -98,11 +100,7 @@ List<int>? _canonicalBytes(String ip) {
   if (bracket != null) s = bracket.group(1)!;
   final zone = s.indexOf('%');
   if (zone > 0) s = s.substring(0, zone);
-  if (s.toLowerCase().startsWith('::ffff:') && s.contains('.')) s = s.substring(7);
-  final b = InternetAddress.tryParse(s)?.rawAddress;
-  if (b == null) return null;
-  if (b.length == 16 && b.take(10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff) return b.sublist(12);
-  return b;
+  return _bytes(s);
 }
 
 bool _trusted(String ip, Iterable<String> trusted) {
@@ -119,9 +117,13 @@ bool _trusted(String ip, Iterable<String> trusted) {
   return false;
 }
 
+/// Address bytes; IPv4-mapped (`::ffff:0:0/96` in any spelling) as the 4 bytes of the IPv4 address.
 List<int>? _bytes(String ip) {
-  final s = ip.startsWith('::ffff:') && ip.contains('.') ? ip.substring(7) : ip;
-  return InternetAddress.tryParse(s)?.rawAddress;
+  final b = InternetAddress.tryParse(ip)?.rawAddress;
+  if (b == null) return null;
+  // a zoned spelling stays IPv6: `::ffff:10.0.0.1%x` must not pass for the trusted proxy 10.0.0.1
+  final mapped = b.length == 16 && b.take(10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff;
+  return mapped && !ip.contains('%') ? b.sublist(12) : b;
 }
 
 bool _prefix(List<int> a, List<int> b, int bits) {

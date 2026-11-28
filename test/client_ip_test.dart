@@ -22,6 +22,10 @@ Future<void> main() async {
     ('IPv4 zmapowany na IPv6', '::ffff:10.0.0.1', '9.9.9.9', proxy, '9.9.9.9'),
     ('spoza maski /20', '173.245.64.1', '9.9.9.9', proxy, '173.245.64.1'),
     ('śmieć w liście zaufanych nie psuje', '10.0.0.1', '9.9.9.9', const ['zle/99', 'x', '10.0.0.1'], '9.9.9.9'),
+    ('trusted proxy in XFF written IPv4-mapped (upper case, hex) is skipped', '10.0.0.1', '9.9.9.9, ::FFFF:10.0.0.2, ::ffff:a00:3', proxy, '9.9.9.9'),
+    ('trusted entry written IPv4-mapped in hex matches', '10.0.0.1', '9.9.9.9', const ['::ffff:a00:1'], '9.9.9.9'),
+    for (final w in ['10.0.0.2:80', '[::ffff:10.0.0.2]', '[10.0.0.2]:80', '::ffff:10.0.0.2%x', '::ffff:a00:2%x'])
+      ('a port, brackets or zone spelling of a proxy is not trusted', '10.0.0.1', '9.9.9.9, $w', proxy, w),
   ];
   for (final (description, fieldsCount, xff, trusted, expected) in cases) {
     final w = clientAddress(fieldsCount, xff, trusted);

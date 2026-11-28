@@ -111,11 +111,20 @@ class Crypto {
   /// Decrypts; plaintext values (from before the key was enabled) come back unchanged.
   /// v2 requires the same [context] as when encrypting; v1 (without AAD) is read for compatibility
   /// with data from before v2 — the next write rewrites it as v2. The current key is tried first,
-  /// then IGNIS_KEY_PREVIOUS; unreadable → `''` (better empty than a ciphertext in a password field).
+  /// then IGNIS_KEY_PREVIOUS; unreadable → `''` (better empty than a ciphertext in a password field) and one
+  /// stderr line per [context] per process — the context only, never the value.
   static String decrypt(String w, {String? context}) {
     if (!w.startsWith(_prefix) && !w.startsWith(_prefixV2)) return w;
-    return _open(w, context)?.$1 ?? '';
+    final p = _open(w, context);
+    // once per context: Permissions.settings decrypts on every call
+    if (p == null && _logged.add(context ?? '')) {
+      stderr.writeln('Ignis crypto: ciphertext unreadable (${context ?? 'no context'}) — wrong IGNIS_KEY, '
+          "a corrupted value or another field's ciphertext; it reads as empty");
+    }
+    return p?.$1 ?? '';
   }
+
+  static final Set<String> _logged = {};
 
   /// For bin/rekey.dart: a stored ciphertext that only IGNIS_KEY_PREVIOUS reads, or a v1 one, comes back
   /// as v2 under the current key. `null` — nothing to do (plaintext, or v2 under the current key).

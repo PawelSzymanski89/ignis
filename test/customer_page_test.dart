@@ -1,4 +1,6 @@
 // Test KlientPage — bez sesji klienta przekierowanie na logowanie z `dalej`, bez Redisa.
+import 'dart:io';
+
 import '../lib/engine/annotations.dart';
 import '../lib/engine/customer_page.dart';
 import '../lib/engine/signature.dart';
@@ -12,6 +14,14 @@ void check(String description, bool condition) {
 class _TestPage extends CustomerPage {}
 
 Future<void> main() async {
+  // Signing throws without a usable IGNIS_KEY and reads it once per process — run again with one
+  if ((Platform.environment['IGNIS_KEY'] ?? '').isEmpty) {
+    final r = await Process.run(Platform.resolvedExecutable, [Platform.script.toFilePath()],
+        environment: {'IGNIS_KEY': '0123456789abcdef' * 4});
+    stdout.write(r.stdout);
+    stderr.write(r.stderr);
+    exit(r.exitCode);
+  }
   final s = _TestPage()
     ..bind(
         method: 'GET',

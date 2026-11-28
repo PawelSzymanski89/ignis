@@ -15,11 +15,15 @@ final oldKey = '0123456789abcdef' * 4, newKey = 'fedcba9876543210' * 4;
 /// child (~3 s of CPU each, 14 children) — on a loaded machine that alone ran into the test timeout.
 late final String kernel;
 
+/// stderr of the last [child].
+String childStderr = '';
+
 /// Child: `enc <context|-> <text>`, `dec <context|-> <ciphertext>`, `re <context> <ciphertext>`, `prev`.
 Future<String> child(List<String> a, {required String key, String? previous}) async {
   final r = await Process.run(Platform.resolvedExecutable, [kernel, ...a],
       environment: {'IGNIS_KEY': key, if (previous != null) 'IGNIS_KEY_PREVIOUS': previous});
   if (r.exitCode != 0) throw StateError('child ${a.first}: ${r.stderr}');
+  childStderr = r.stderr as String;
   return r.stdout as String;
 }
 
@@ -30,6 +34,7 @@ Future<void> main(List<String> a) async {
       case 'enc':
         stdout.write(Crypto.encrypt(a[2], context: context));
       case 'dec':
+        Crypto.decrypt(a[2], context: context); // twice: the "unreadable" stderr line is de-duplicated
         stdout.write(Crypto.decrypt(a[2], context: context));
       case 're':
         try {
@@ -58,8 +63,11 @@ Future<void> _checks() async {
   final v1 = await child(['enc', '-', 'legacy'], key: oldKey);
   check('without IGNIS_KEY_PREVIOUS an old ciphertext is unreadable',
       await child(['dec', 'totp|admin', v2], key: newKey) == '');
+  check('…and says so on stderr once, with the context and without the value',
+      'unreadable (totp|admin)'.allMatches(childStderr).length == 1 && !childStderr.contains('enc:'));
   check('IGNIS_KEY_PREVIOUS reads an old v2 ciphertext',
       await child(['dec', 'totp|admin', v2], key: newKey, previous: oldKey) == 'SECRET');
+  check('a readable ciphertext writes nothing to stderr', childStderr.isEmpty);
   check('IGNIS_KEY_PREVIOUS reads an old v1 ciphertext', await child(['dec', '-', v1], key: newKey, previous: oldKey) == 'legacy');
   check('AAD still binds with the previous key',
       await child(['dec', 'totp|other', v2], key: newKey, previous: oldKey) == '');

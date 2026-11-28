@@ -13,7 +13,7 @@ final _polish = RegExp(
     r'Platforma|Grosze|Logowanie|Konfiguracja|wymagane|wielu|kluczy|poleceniem|lista|Dane|sesji|sesja|sprzed|epoki|'
     r'zalogowanego|Adnotacja|Pakiety|kont|zapytaniem|Przyjmuje|strefy|czasowe|harmonogramy|wylogowanie|obcy|obrazek|'
     r'skasuj|ciasteczko|panelu|wszystkich|stron|Kod|odpowiedzi|Surowe|bajty|omija|ustawia|reszta|Pojedyncze|'
-    r'nadpisanie|pomocnicze|globalne)\b');
+    r'nadpisanie|pomocnicze|globalne|Podaj|poprawny|adres)\b');
 
 bool _allowed(String path, String line) =>
     path.endsWith('engine/migration.dart') ||
