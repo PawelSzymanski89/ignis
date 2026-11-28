@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.5 — Unreleased
+## 0.5.5 — 2026-11-29
 
 Hardening after six external static reviews of 0.5.4. Every claim was checked against the code first; what was
 confirmed is fixed below, what is a deliberate trade-off is now written down in SECURITY.md ("Known gaps",
