@@ -53,10 +53,12 @@ class EntityRegistry {
 }
 
 class Orm {
+  // identifiers are quoted exactly as in the DDL of schema.dart: a reserved word or a camelCase field is the same
+  // table/column in both; a lower-case name is the same quoted or not
   static String _insertPrefix(EntityMeta m) {
     final cols = m.fields.map((f) => f.name);
-    return 'INSERT INTO ${m.table} (${cols.join(',')}) '
-        'VALUES (${cols.map((c) => '@$c').join(',')}) ON CONFLICT (${m.pk}) DO ';
+    return 'INSERT INTO "${m.table}" (${cols.map((c) => '"$c"').join(',')}) '
+        'VALUES (${cols.map((c) => '@$c').join(',')}) ON CONFLICT ("${m.pk}") DO ';
   }
 
   /// SQL of [insert]: a duplicate primary key is skipped.
@@ -64,12 +66,12 @@ class Orm {
 
   /// SQL of [upsert]: a duplicate primary key overwrites the other columns (only [only] when given).
   static String upsertSql(EntityMeta m, [Iterable<String>? only]) =>
-      '${_insertPrefix(m)}UPDATE SET ${_columns(m, only).map((c) => '$c=EXCLUDED.$c').join(',')}';
+      '${_insertPrefix(m)}UPDATE SET ${_columns(m, only).map((c) => '"$c"=EXCLUDED."$c"').join(',')}';
 
   /// SQL UPDATE in [save] (key parameter = PK column name); only [only] columns when given.
   static String updateSql(EntityMeta m, [Iterable<String>? only]) =>
-      'UPDATE ${m.table} SET ${_columns(m, only).map((c) => '$c=@$c').join(',')} '
-      'WHERE ${m.pk}=@${m.pk}';
+      'UPDATE "${m.table}" SET ${_columns(m, only).map((c) => '"$c"=@$c').join(',')} '
+      'WHERE "${m.pk}"=@${m.pk}';
 
   static Iterable<String> _columns(EntityMeta m, Iterable<String>? only) {
     final all = m.nonId.map((f) => f.name);
@@ -108,8 +110,8 @@ class Orm {
       if (id == null) {
         // INSERT ... RETURNING id
         final cols = meta.nonId.map((f) => f.name).toList();
-        final sql = 'INSERT INTO ${meta.table} (${cols.join(',')}) '
-            'VALUES (${cols.map((c) => '@$c').join(',')}) RETURNING ${meta.pk}';
+        final sql = 'INSERT INTO "${meta.table}" (${cols.map((c) => '"$c"').join(',')}) '
+            'VALUES (${cols.map((c) => '@$c').join(',')}) RETURNING "${meta.pk}"';
         final res = await conn.execute(Sql.named(sql), parameters: values(meta.nonId));
         pk.set(entity, res.first[0]); // write the assigned id back
       } else {
@@ -153,7 +155,7 @@ class Orm {
 
   /// [stamp] of the row as it is now, locked until the end of the transaction ([tx]); `''` = no row.
   static Future<String> _current(Session tx, EntityMeta meta, Object id, Iterable<String> only) async {
-    final r = await tx.execute(Sql.named('SELECT * FROM ${meta.table} WHERE ${meta.pk}=@id FOR UPDATE'),
+    final r = await tx.execute(Sql.named('SELECT * FROM "${meta.table}" WHERE "${meta.pk}"=@id FOR UPDATE'),
         parameters: {'id': id});
     return r.isEmpty ? '' : stamp(_hydrate(meta, r.first.toColumnMap()), only);
   }
@@ -198,7 +200,7 @@ class Orm {
   static Future<bool> delete<T>(Object id) async {
     final meta = EntityRegistry.byType(T);
     final r = await (await Db.connect()).execute(
-        Sql.named('DELETE FROM ${meta.table} WHERE ${meta.pk}=@id'), parameters: {'id': id});
+        Sql.named('DELETE FROM "${meta.table}" WHERE "${meta.pk}"=@id'), parameters: {'id': id});
     if (meta.cached) await _invalidate(meta, id);
     return r.affectedRows > 0;
   }
@@ -227,7 +229,7 @@ class Orm {
       }
     }
     final res = await (await Db.connect()).execute(
-      Sql.named('SELECT * FROM ${meta.table} WHERE ${meta.pk}=@id'),
+      Sql.named('SELECT * FROM "${meta.table}" WHERE "${meta.pk}"=@id'),
       parameters: {'id': id},
     );
     if (res.isEmpty) return null;
@@ -242,14 +244,17 @@ class Orm {
     final meta = EntityRegistry.byType(T);
     final conn = await Db.connect();
     final res = limit == null
-        ? await conn.execute('SELECT * FROM ${meta.table} ORDER BY ${meta.pk}')
-        : await conn.execute(Sql.named('SELECT * FROM ${meta.table} ORDER BY ${meta.pk} LIMIT @l OFFSET @o'),
+        ? await conn.execute('SELECT * FROM "${meta.table}" ORDER BY "${meta.pk}"')
+        : await conn.execute(Sql.named('SELECT * FROM "${meta.table}" ORDER BY "${meta.pk}" LIMIT @l OFFSET @o'),
             parameters: {'l': limit, 'o': offset});
     return res.map((row) => _hydrate(meta, row.toColumnMap()) as T).toList();
   }
 
   /// Entities of type T from any query with named parameters (`SELECT * FROM table WHERE …`).
   /// Columns matched by field name; fields without a column in the result keep their default value.
+  /// [sql] is a literal from code: every value from a request goes through [params] (`@name`), never into the
+  /// string — injected SQL can widen its own service context (SECURITY.md). The ORM quotes identifiers; here a
+  /// reserved-word or camelCase table/column name must be quoted by hand (`"order"`, `"createdAt"`).
   static Future<List<T>> pick<T>(String sql, [Map<String, Object?> params = const {}]) async {
     final meta = EntityRegistry.byType(T);
     final res = await (await Db.connect()).execute(Sql.named(sql), parameters: params);

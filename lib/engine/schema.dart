@@ -52,26 +52,34 @@ class Schema {
 
   /// Columns the data layer always filters by. Without an index every
   /// `WHERE service=@s` is a full table scan — milliseconds today, but it grows linearly.
+  /// Applied by name only to a table created in this run (empty, so the build is free); an existing table gets
+  /// only [_tableIndexes].
   static const _indexed = {
     'service', 'hash', 'message_id', 'path',
-    'action',
-    // audit_log: a customer filters by `target` (platform operations on it), and the list
-    // always goes by `actor` with the author filter
-    'target', 'actor',
+    'action', 'target', 'actor',
   };
 
-  /// Indexes of specific core tables (not by column name alone — the same name may appear
-  /// in large app tables, where CREATE INDEX at startup would block writes).
+  /// Indexes of core tables, added also when the table already exists (an upgraded or migrated database). Listed
+  /// per table, not by column name alone — the same name may appear in a large app table, where CREATE INDEX at
+  /// startup would block writes.
   static const _tableIndexes = {
-    'folders': ['parent'], // folder tree
-    'audit_log': ['occurred_at'], // list and cleanup by date
+    // list and cleanup by date; a customer filters by `target`, the list goes by `actor` with the author filter
+    'audit_log': ['occurred_at', 'service', 'actor', 'action', 'target'],
+    'files': ['service', 'path', 'hash'],
+    'folders': ['parent', 'service', 'path'], // parent: folder tree
     'user_packages': ['package_id'], // package holders; the unique index starts with username
+    'domains': ['service'],
+    'packages': ['service'],
+    'settings': ['service'],
+    'users': ['service'],
   };
 
-  static Future<void> _indexes(EntityMeta m, dynamic c, String mode) async {
+  /// [created]: the table was created in this run.
+  static Future<void> _indexes(EntityMeta m, dynamic c, String mode, {bool created = false}) async {
     if (mode == 'validate') return; // a missing index is not a schema mismatch
     final tableIndexCols = _tableIndexes[m.table] ?? const [];
-    for (final f in m.fields.where((f) => f.name != m.pk && (_indexed.contains(f.name) || tableIndexCols.contains(f.name)))) {
+    for (final f in m.fields
+        .where((f) => f.name != m.pk && ((created && _indexed.contains(f.name)) || tableIndexCols.contains(f.name)))) {
       await c.execute('CREATE INDEX IF NOT EXISTS "${m.table}_${f.name}_idx" '
           'ON "${m.table}" ("${f.name}")');
     }
@@ -333,7 +341,8 @@ class Schema {
 
       final exists = (await c.execute(
         Sql.named('SELECT to_regclass(@t) IS NOT NULL'),
-        parameters: {'t': m.table},
+        // quoted: to_regclass folds an unquoted name to lower case and misses a mixed-case table
+        parameters: {'t': '"${m.table}"'},
       )).first[0] as bool;
 
       String column(FieldMeta f) {
@@ -356,7 +365,9 @@ class Schema {
         }
         await c.execute('CREATE TABLE "${m.table}" ($columns$uniqueClause)');
         stdout.writeln('  + table ${m.table} (${m.fields.length} columns)');
-        await _indexes(m, c, mode);
+        // ponytail: not one transaction with CREATE TABLE — a start killed right here leaves an app table without
+        // its by-name indexes (add them by hand); wrap both in runTx if that ever happens
+        await _indexes(m, c, mode, created: true);
         continue;
       }
 

@@ -36,11 +36,11 @@ void main() {
   check('pk z adnotacji', t.pk == 'key');
   check('nonId bez kolumny pk', t.nonId.map((f) => f.name).join(',') == 'token');
   check('insert: ON CONFLICT (pk) DO NOTHING',
-      Orm.insertSql(t) == 'INSERT INTO tokens (key,token) VALUES (@key,@token) ON CONFLICT (key) DO NOTHING');
+      Orm.insertSql(t) == 'INSERT INTO "tokens" ("key","token") VALUES (@key,@token) ON CONFLICT ("key") DO NOTHING');
   check('upsert: nadpisuje kolumny poza pk',
-      Orm.upsertSql(t).endsWith('ON CONFLICT (key) DO UPDATE SET token=EXCLUDED.token'));
-  check('update po pk', Orm.updateSql(t) == 'UPDATE tokens SET token=@token WHERE key=@key');
+      Orm.upsertSql(t).endsWith('ON CONFLICT ("key") DO UPDATE SET "token"=EXCLUDED."token"'));
+  check('update po pk', Orm.updateSql(t) == 'UPDATE "tokens" SET "token"=@token WHERE "key"=@key');
   final n = EntityRegistry.byType(Note);
   check('domyślny pk = id', n.pk == 'id');
-  check('update encji z id bez zmian', Orm.updateSql(n) == 'UPDATE notatki SET tekst=@tekst WHERE id=@id');
+  check('update encji z id bez zmian', Orm.updateSql(n) == 'UPDATE "notatki" SET "tekst"=@tekst WHERE "id"=@id');
 }
