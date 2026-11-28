@@ -111,8 +111,8 @@ class PageRegistry {
   }
 
   /// The same menu, cut into sections in order of appearance. Grouping is done
-  /// HERE, not in the template: jinja 0.6.7 has no loop variables, so comparing
-  /// "did the group change" would need tricks that are hard to read.
+  /// HERE, not in the template: comparing "did the group change" inside a loop
+  /// is hard to read; a list of sections is not.
   static List<Map<String, Object>> menuSections(bool Function(String?) allows,
       {bool platform = false}) {
     final sections = <String, List<Map<String, String>>>{};

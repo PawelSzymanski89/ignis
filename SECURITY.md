@@ -1,6 +1,6 @@
 # Ignis security
 
-This document describes the **actual state** of Ignis 0.5.4, not intentions. Every point maps to a
+This document describes the **actual state** of Ignis 0.5.5, not intentions. Every point maps to a
 file you can check. Open problems are listed under "Known gaps", not left out.
 
 > The first public release (0.1.0) included the pre-release audit fixes for areas A (tenant isolation / auth),
@@ -78,7 +78,8 @@ address, the `staff` realm, the account belonging to *this* service, and the per
   the opposite of a default-open setup. Full access (`'*'`) is reached only explicitly: at runtime
   through `Db.asSystem` (domain→service lookup, log-retention sweep) — one transaction with a local
   `set_config`, like a request — and through the session-level `Db.asSystemSession`, used only by
-  the schema builder, the seed and the `bin/` tools. Context `'0'` is the platform panel.
+  the schema builder, the seed and the `bin/` tools. Context `'0'` is the platform panel — and every other
+  page served on a system domain (see [Notes for app authors](#notes-for-app-authors)).
 - Covered are **all tables with a `service` column**, with `FORCE ROW LEVEL SECURITY`, because the app
   role owns the tables and would otherwise bypass its own policies (see "Runtime database role" below
   for running nodes on a role that owns nothing).
@@ -188,7 +189,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ignis_rt;
   permissions or log in with the old password between the kill and COMMIT. A permission read that started before an
   invalidation cannot write its old result back afterwards (per-user generation `permgen:{login}`, compare-and-set
   cache write); an invalidation that fails on a Redis error is retried from an in-memory, per-node queue only,
-  best-effort until the 15 min cache TTL. The same queue retries a failed drop of the settings cache
+  best-effort until the 15 min cache TTL. The settings cache has the same generation guard
+  (`{settings:<service>}:gen`). The same queue retries a failed drop of the settings cache
   (`settings:<service>`, 60 s TTL) after `Permissions.saveSetting`. Panel and customer sessions both carry
   `users.session_epoch`, compared with the database on every request; a password change bumps it, so a session that
   outlives the Redis cleanup is still rejected. The epoch of a new session is the one read with the password hash
@@ -200,7 +202,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO ignis_rt;
   process). The client IP comes from
   `X-Forwarded-For` only behind `IGNIS_TRUSTED_PROXIES`. The second factor is limited **per account**
   (10 wrong codes → 1 h lock), above the per-token counter, so a fresh half-token does not buy new
-  tries; an accepted TOTP code cannot be replayed. Limits **fail closed** when Redis is down — there
+  tries; an accepted TOTP code cannot be replayed — the code that confirmed enrolment included. Step two repeats
+  the check of step one that the account belongs to the service of the domain. Limits **fail closed** when Redis is down — there
   is no session without Redis anyway, and a disabled limiter would be a password oracle.
 
 ## Second factor
@@ -235,6 +238,8 @@ the password and enable TOTP until it has one (unless `IGNIS_REQUIRE_PLATFORM_2F
 3. Sign out and in again to check it; store the secret (or the `otpauth://` link) in the password manager as a backup.
 4. Remove `IGNIS_ADMIN_PASS` from the env file: it is read **only** while the `users` table is empty (first start),
    so afterwards it is a stale plaintext copy of a password — changing it does **not** change the account.
+   Without `IGNIS_ADMIN_PASS` the generated password is printed once to stdout, so it stays in journald or the
+   container log; it is valid until the first sign-in — sign in right away.
 
 Recovery when the phone is lost and nobody else can sign in (console of any node, with the node's env):
 
@@ -269,12 +274,13 @@ another container, a VPN client — then faces just a password. Firewall the app
 - **CSP**: both layouts ship a default `Content-Security-Policy` (`script-src 'self'`, `object-src
   'none'`, `base-uri`/`form-action 'self'`). All scripts are files under `/assets/`; there are no inline
   `<script>`, `on*=` handlers or `javascript:` URLs. Uploaded objects are served with `nosniff` and
-  `Content-Security-Policy: sandbox`, and non-image types with `Content-Disposition: attachment`; `/files` serves only under
+  `Content-Security-Policy: sandbox`, and non-image types and SVG with `Content-Disposition: attachment`; `/files` serves only under
   the owning service's domain.
 - **`/files` URLs are capability URLs**: the object key carries 128 random bits and the `t<service>/` prefix
   is checked against the domain, but there is no per-user authorisation — whoever has the URL gets the file.
   Store only content meant to be public (images and attachments of published pages) there.
-- **CSRF**: double-submit with the `__Host-ignis_csrf` cookie; a POST without a matching field is 403.
+- **CSRF**: double-submit with the `__Host-ignis_csrf` cookie; a POST without a matching field is 403. The token counts only from the
+  body — a `csrf` in the URL query is ignored.
   `@Action` methods run **on POST only**, so a plain link cannot trigger an action.
 - **Body limits**: multipart is accepted **only** on routes that declare `maxBody` (others, including
   `/admin/login`, get 413 before the body is read); `/admin/files` allows 16 MB, settings routes
@@ -300,7 +306,9 @@ another container, a VPN client — then faces just a password. Firewall the app
   closed): keep the window short, avoid editing secrets or enabling TOTP until every node runs with both
   keys, and run step 2 only after that.
   Signatures (`engine/signature.dart`) use only the current key: signed links issued before the rotation
-  stop verifying. A malformed `IGNIS_KEY_PREVIOUS` stops the node.
+  stop verifying. In the engine itself that is only the flash message of a redirect (10 minutes, silently not
+  shown); an app that signs longer-lived links with `Signing.textValue` re-issues them after a rotation.
+  A malformed `IGNIS_KEY_PREVIOUS` stops the node.
 - Secrets **do not return to the browser**: the form only knows "set / unset", and an empty field on
   save means "leave unchanged".
 - Infrastructure credentials (database, Redis, S3) come from environment variables, not the repo.
@@ -312,7 +320,9 @@ another container, a VPN client — then faces just a password. Firewall the app
 The node sets secure defaults on every response (`engine/engine.dart`): `X-Content-Type-Options:
 nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: SAMEORIGIN`, panel HTML
 `Cache-Control: no-store` and `Vary: HX-Request`. HSTS is opt-in (`IGNIS_HSTS=1`) so that enabling it
-behind a TLS-terminating proxy does not pin a plaintext deployment for a year. HTML pages are **not
+behind a TLS-terminating proxy does not pin a plaintext deployment for a year. The node sends `max-age=31536000`
+only: it serves many tenant domains and cannot vouch for their subdomains, so `includeSubDomains` / `preload`
+belong on the proxy, per domain. HTML pages are **not
 gzip-compressed** by the node (CSRF token next to reflected input = BREACH); compressing them is a
 proxy decision. A whole-request deadline applies (`IGNIS_TIMEOUT_S`, default 120 s).
 
@@ -354,7 +364,9 @@ Set `IGNIS_TRUSTED_PROXIES` to the proxy address so the node accepts `X-Forwarde
 nowhere else. Otherwise every client looks like the proxy: the login limits then lock out everyone at
 once and the audit log records only the proxy IP. **The node refuses to start with the variable unset or
 empty**; set `IGNIS_TRUSTED_PROXIES=none` when clients connect directly (the node then still warns on the
-first `X-Forwarded-For` from a private address).
+first `X-Forwarded-For` from a private address). List proxy addresses only, never a network clients are in:
+whoever connects from a trusted address dictates their own client address through `X-Forwarded-For` (rate-limit
+keys, audit log).
 
 The proxy **must set `X-Forwarded-For`** on every forwarded request. `/health` answers only the loopback
 and `IGNIS_TRUSTED_PROXIES` *without* that header (the proxy's own probe); a proxy that forwards client
@@ -371,7 +383,9 @@ cluster](README.md#-running-a-cluster).
 - **The audit log does not copy secrets**: fields whose name looks like a secret (`password`, `pass`, `token`,
   `secret`, `key`, `cert`, `pin`, plus common Polish names such as `haslo`/`klucz`) and password-change fields
   (`old`, `new`, `repeat`) are stored as `(hidden)`, guarded by
-  `test/audit_log_test.dart`.
+  `test/audit_log_test.dart`. The name match is a heuristic: an application names its own secret fields exactly with
+  `Ignis.start(secretFields: ['iban', 'cvv'])`; the same predicate keeps them out of the form echo after a
+  validation error.
 - Platform actions about a given service are stored as `service = 0, target = <service>` and show up in that
   service's audit log. Retention is 400 days, swept once a day under a Redis lock.
 
@@ -398,7 +412,9 @@ cluster](README.md#-running-a-cluster).
 | What | Impact | Where |
 |---|---|---|
 | **coarse request-concurrency limit** | one isolate per node; above `IGNIS_MAX_INFLIGHT` (512) requests in flight, or when no pool connection frees up within 5 s, the node answers `503` with `Retry-After`; API bodies share `IGNIS_API_BODY_BUDGET_MB` (64 MB) and multipart uploads `IGNIS_UPLOAD_BUDGET_MB` (64 MB), other form bodies (256 KB each) only the request limit | `engine/engine.dart` (`Engine.guarded`), `engine/db.dart` |
-| **pagination only where `Listing` is used** | pages without it load everything; `Orm.readAll` and `CustomerAccounts.list` have no `LIMIT` | panel, `engine/orm.dart`, `engine/customer_accounts.dart` |
+| **pagination only where `Listing` is used** | pages without it load everything; `Orm.readAll` and `CustomerAccounts.list` read every row unless `limit:` is passed | panel, `engine/orm.dart`, `engine/customer_accounts.dart` |
+| **`/files` has no per-address limit** | a well-formed key that does not exist costs one S3 round trip (malformed keys and keys of another service are refused before S3); bounded by `IGNIS_MAX_INFLIGHT` and the S3 read deadline; per-address limiting belongs to the reverse proxy / CDN | `pages/files_page.dart` |
+| **the per-address sign-in counter is not cleared on success** | it counts every sign-in POST in a fixed 5-minute window, successful ones included — clearing it on success would let one valid account reset the limit for the whole address; more than 30 sign-ins from one address in 5 minutes (a large NAT, or a proxy missing from `IGNIS_TRUSTED_PROXIES`) are refused until the window ends | `pages/login_page.dart` |
 | **backend TLS is off by default and not mutually authenticated** | relies on a private network unless `IGNIS_DB_SSL` / `IGNIS_S3_SSL` / `IGNIS_REDIS_TLS` are set; a non-loopback host without TLS is warned about at start-up | deployment |
 | **one database role by default** | RLS holds via `FORCE`, but if nodes run on the table owner a compromised node could `ALTER`/`DROP` policies; splitting owner and runtime role is a deployment step ([Runtime database role](#runtime-database-role)); a warning is logged only when the owner role runs with `IGNIS_SCHEMA` other than `update` (the default single-role setup is silent); `IGNIS_REQUIRE_RUNTIME_ROLE=1` turns ownership into a start-up refusal (opt-in) | deployment, `engine/schema.dart` |
 
@@ -445,6 +461,12 @@ These are deliberate limits of the engine API, not bugs; code built on Ignis has
   data never reaches Redis. `Orm.read`,
   `Orm.readAll` and `Orm.delete` filter by primary key only and rely on RLS; domain queries must still
   carry `AND service = @s` (QUALITY.md).
+- **A system domain is the platform context for every page.** A request whose Host is in `IGNIS_DOMAINS` (with
+  or without `admin.`) runs every non-`noDb` page — also a public `PageEngine` or an `api: true` route — in
+  context `'0'`, where RLS lets rows of all services through for reading and writing; only `AdminPage` checks
+  the panel and the account. `Orm.read` / `Orm.readAll` / `Orm.delete` on such a route reach any service's row
+  by id. Serve application fronts and APIs on service domains; a route that must also answer on a system domain
+  filters by `context.service` itself or refuses there (`notFound()`).
 - **Elevated blocks share their request's transaction.** Inside a request, `Db.asSystem` and
   `Db.asPlatform` switch `ignis.service` on the request's single transaction for the duration of the
   body. A query of the same request that runs *concurrently* from outside the block
@@ -469,9 +491,11 @@ These are deliberate limits of the engine API, not bugs; code built on Ignis has
 - **Template output.** Escaping covers data in the model, not code: a function put into the model and called
   in the template returns raw text, the `~` operator and `replace` work around escaping (see [Input](#input)).
   Format values in Dart and pass strings; trusted markup goes only through `Html(...)`.
-- **Unbounded reads.** `Orm.readAll` and `CustomerAccounts.list` load every row the tenant sees, without
-  `LIMIT` — use them only for small tables; lists that grow with users or traffic belong in `Listing` or a
-  query with `LIMIT`.
+- **Unbounded reads.** `Orm.readAll` and `CustomerAccounts.list` load every row the tenant sees unless called
+  with `limit:` / `offset:` — pass them, or use `Listing`, for lists that grow with users or traffic.
+- **CORS preflight.** A `cors: true` route answers the preflight for every `Origin` and echoes the requested
+  headers unless `Engine.preflightOrigin` is set; it never sends `Access-Control-Allow-Credentials`, and the
+  response itself is released to another origin only by `PageEngine.allowOrigin`.
 - **`/health` relies on the proxy.** The health endpoint is limited to direct (loopback) clients. Behind a
   reverse proxy that does not set `X-Forwarded-For`, every request looks local, so the endpoint becomes public.
   The shipped nginx sample sets the header; custom proxies must do the same.

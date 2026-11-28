@@ -10,7 +10,7 @@
 
 [![Release](https://img.shields.io/github/v/release/PawelSzymanski89/ignis?color=ff7a18&label=release)](https://github.com/PawelSzymanski89/ignis/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Dart SDK](https://img.shields.io/badge/Dart%20SDK-%3E%3D3.11-0175C2?logo=dart&logoColor=white)](https://dart.dev)
+[![Dart SDK](https://img.shields.io/badge/Dart%20SDK-%3E%3D3.13-0175C2?logo=dart&logoColor=white)](https://dart.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-13%2B-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Redis](https://img.shields.io/badge/Redis-required-DC382D?logo=redis&logoColor=white)](https://redis.io)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
@@ -169,7 +169,7 @@ second factor is built into the panel.
 
 ## Quick start
 
-**Requirements:** Dart SDK ≥ 3.11, PostgreSQL ≥ 13 and Redis reachable from the node.
+**Requirements:** Dart SDK ≥ 3.13, PostgreSQL ≥ 13 and Redis reachable from the node.
 
 **1. Create the app** and add Ignis. `build_runner` is the only dev dependency — the registry generator ships
 inside `ignis`:
@@ -178,7 +178,7 @@ inside `ignis`:
 # pubspec.yaml
 name: my_app
 environment:
-  sdk: ^3.11.0
+  sdk: ^3.13.0
 dependencies:
   ignis:
     git: {url: https://github.com/PawelSzymanski89/ignis.git, ref: v0.5.4}
@@ -286,6 +286,7 @@ Future<void> main() => Ignis.start(
         Section('api', 'API', 'fe fe-key', 'Integration keys.', [Field('api_token', 'Token', type: FieldType.password)]),
       ],
       languages: ['en', 'pl'],          // i18n/<language>.json; the first is the default
+      secretFields: ['iban', 'cvv'],    // exact field names kept out of the audit log and the form echo
       seed: seedMyApp,                  // runs after the core seed
       tasks: [Queue.start],             // background jobs started after boot
     );
@@ -468,7 +469,7 @@ client look like the proxy — see the comment in the [Quick start](#quick-start
 
 - Listen on a private address only (`listen_addresses`, Redis `bind`), and allow only the node addresses
   (`pg_hba.conf` entries per node, a firewall or Redis ACL in front of Redis).
-- Give Redis a password (`requirepass` / ACL user → `IGNIS_REDIS_PASS`). Without one a remote Redis is
+- Give Redis a password (`requirepass` → `IGNIS_REDIS_PASS`; an ACL user → `IGNIS_REDIS_USER` + `IGNIS_REDIS_PASS`). Without one a remote Redis is
   warned about: `Ignis WARNING: Redis at … is outside loopback and IGNIS_REDIS_PASS is empty — anyone on the
   network can read sessions; set a password.`
 - Every backend host outside loopback with TLS off gives
@@ -744,7 +745,10 @@ await Permissions.invalidateMany(['bob', 'eve']); // e.g. holders of a changed p
 `Permissions.settings(service)` caches one service's settings in `settings:<service>` for 60 s. Redis holds
 **only the encrypted values** of secrets — plaintext exists only in node memory.
 `settings(service, secrets: false)` skips secret keys and decryption altogether; the panel uses it for the
-template model. `saveSetting` drops the key **after** the database write.
+template model. `saveSetting` drops the key and bumps its generation (`{settings:<service>}:gen`) **after** the
+database write; `settings()` writes the cache only while the generation is unchanged, so a read that started before a
+save cannot put old values back. Inside a transaction that saved a setting, `settings()` reads the database (it sees
+its own write) and does not fill the cache.
 
 ### 🌐 Domain map
 
@@ -826,7 +830,7 @@ All configuration comes from environment variables read by the engine. The requi
 |---|---|---|
 | `IGNIS_KEY` | **required** | 64 hex chars; AES-GCM key for secrets and HMAC key for signatures. The node refuses to start without it |
 | `IGNIS_KEY_PREVIOUS` | — | the previous `IGNIS_KEY` during a rotation: secrets and TOTP seeds it encrypted stay readable until `bin/rekey.dart` re-encrypts them. An invalid value stops the node |
-| `IGNIS_DOMAINS` | **required** | comma-separated system domains; `admin.<domain>` is the platform panel |
+| `IGNIS_DOMAINS` | **required** | comma-separated system domains; `admin.<domain>` is the platform panel. Application fronts and APIs belong on service domains: a page served on a system domain runs in the platform database context (SECURITY.md, "Notes for app authors") |
 | `IGNIS_DB_HOST` | **required** | PostgreSQL host |
 | `IGNIS_DB_PASS` | **required** | PostgreSQL password |
 | `IGNIS_DB_PORT` | `5432` | PostgreSQL port |
@@ -837,6 +841,7 @@ All configuration comes from environment variables read by the engine. The requi
 | `IGNIS_REDIS_HOST` | **required** | Redis host |
 | `IGNIS_REDIS_PORT` | `6379` | Redis port |
 | `IGNIS_REDIS_PASS` | — | Redis password |
+| `IGNIS_REDIS_USER` | — | Redis ACL user (Redis 6+), sent as `AUTH user pass`; unset = the `default` user; ignored when `IGNIS_REDIS_PASS` is empty |
 | `IGNIS_REDIS_TLS` | — | `1` = TLS to Redis, verified against system CAs |
 | `IGNIS_PORT` | `8080` | HTTP listen port |
 | `IGNIS_NODE` | — | node name in the start-up log (`node` when unset), `/health` and the panel footer (`unknown` there when unset); must be unique per node (warning when unset) — see [Running a cluster](#-running-a-cluster). Also the owner prefix of Redis lock values (`Redis.lockNode`); when unset each process uses a random `hostname-pid-random` instead, so nodes never release each other's locks |
@@ -856,14 +861,14 @@ All configuration comes from environment variables read by the engine. The requi
 | `IGNIS_MAX_INFLIGHT` | `512` | requests handled at once; above it `503` with `Retry-After` (logged, at most one line a second); a value other than an integer ≥ 1 stops the node |
 | `IGNIS_BCRYPT_THREADS` | CPU count | concurrent bcrypt isolates |
 | `IGNIS_BIND` | `127.0.0.1` | listen address (`0.0.0.0` or a private address when the proxy is on another host) |
-| `IGNIS_HSTS` | — | `1` makes the node send `Strict-Transport-Security` |
+| `IGNIS_HSTS` | — | `1` makes the node send `Strict-Transport-Security: max-age=31536000` (no `includeSubDomains` — set that on the proxy, per domain) |
 | `IGNIS_ADMIN_PASS` | random | password of the `admin` account created on the first start (min. 10 characters, else the seed aborts) |
 | `IGNIS_S3_HOST` | — | S3/MinIO host; without it file storage is disabled |
 | `IGNIS_S3_PORT` | `9000` | S3 port |
 | `IGNIS_S3_KEY` / `IGNIS_S3_SECRET` | required with `IGNIS_S3_HOST` | S3 credentials |
-| `IGNIS_S3_BUCKET` | `ignis` | bucket name |
+| `IGNIS_S3_BUCKET` | `ignis` | bucket name; set a distinct one per installation when several share one S3 account (objects are keyed `t<service>/…`, and `bin/purge.dart` deletes by that prefix) |
 | `IGNIS_S3_SSL` | — | `1` = HTTPS to S3 with certificate verification |
-| `IGNIS_S3_TIMEOUT_S` | `60` | deadline of one transfer to S3 |
+| `IGNIS_S3_TIMEOUT_S` | `60` | deadline of one transfer to S3, and of the wait for an object in `Storage.read` / `/files` (the response headers, not the body stream) |
 
 </details>
 
@@ -899,7 +904,8 @@ await Ignis.start(
 ```
 
 Only known fetch/navigation directives are accepted; sources must be a host/scheme or a quoted CSP keyword
-(no `;`, `,`, spaces or newlines). `'unsafe-inline'` and `'unsafe-eval'` are refused in `script-src*`.
+(no `;`, `,`, spaces or newlines). `'unsafe-inline'`, `'unsafe-eval'`, scheme-only sources (`data:`, `blob:`, `https:`, `http:`) and a bare `*` host
+(`*`, `*:443`, `https://*`) are refused in `script-src*`; named hosts, `*.example.com` and `host:*` are accepted.
 Invalid values throw `ArgumentError` and the node does not start. `Engine.buildCsp(extra)` returns the
 resulting policy for inspection.
 
@@ -924,7 +930,10 @@ Redis-only session tests check `IGNIS_REDIS_HOST` instead). Engineering rules ar
 
 ## Status
 
-Version **0.5.4** — review fixes: Redis keeps the connection on error replies, settings cache drop
+Version **0.5.5** — hardening after external reviews of 0.5.4: duplicated request headers no longer break the
+error path, CSRF token only from the body (⚠), stricter `extraCsp` (⚠), settings cache with a generation guard, S3 read
+deadline on `/files`, SVG as attachment, quoted identifiers in the ORM, `Ignis.start(secretFields:)`,
+`IGNIS_REDIS_USER`, minimum Dart SDK 3.13; see the [changelog](CHANGELOG.md). 0.5.4 — review fixes: Redis keeps the connection on error replies, settings cache drop
 retried, membership in a SUPERUSER / BYPASSRLS / owner role refused at start (⚠ check the runtime role before
 upgrading, SECURITY.md), `Storage.deleteFile` with a deadline, `limit:` / `offset:` on `Orm.readAll` and
 `CustomerAccounts.list`; see the [changelog](CHANGELOG.md). 0.5.3: settings cache invalidation, asset path aliases,

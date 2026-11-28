@@ -8,7 +8,7 @@
 //                                                    <#macro>/<#nested> in FreeMarker),
 //    {% for %} / {% if %} / filters                — without pushing presentation into Dart.
 //
-//  ESCAPE (anti-XSS): jinja 0.6.7 has NO autoescape — `{{ x }}` prints raw.
+//  ESCAPE (anti-XSS): jinja (0.7.x) has NO autoescape — `{{ x }}` prints raw.
 //  So we escape ON OUR SIDE, before data reaches the template:
 //    • every String in the model (also in nested Map/List) — in `sanitize()`,
 //    • object fields (`p.name`): through the generated attribute getters of the registry (JIT and AOT alike);

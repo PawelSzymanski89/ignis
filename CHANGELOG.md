@@ -1,5 +1,118 @@
 # Changelog
 
+## 0.5.5 — Unreleased
+
+Hardening after six external static reviews of 0.5.4. Every claim was checked against the code first; what was
+confirmed is fixed below, what is a deliberate trade-off is now written down in SECURITY.md ("Known gaps",
+"Notes for app authors").
+
+### Changed
+
+- ⚠ The CSRF token counts only from the request body: `csrf` in the URL query (or passed as an internal extra
+  parameter) is dropped before the body is read, so any state-changing non-API request (`POST`, `PUT`, `PATCH`,
+  `DELETE`) that carries the token only in the URL is 403 — this includes a body-less `DELETE`, e.g. htmx 2
+  `hx-delete`, which sends its values in the query; send the token in the body instead. Side effect: on every route,
+  GET and API included, `?csrf=` no longer reaches the page parameters (IGNIS-055.1).
+- ⚠ `extraCsp`: `script-src*` directives also refuse scheme-only sources (`data:`, `blob:`, `https:`, `http:`) and a
+  bare `*` host, with or without a port and a path (`*`, `*:443`, `https://*`, `https://*/`, `*/js/`) — the node
+  stops at start-up with `ArgumentError`. Named hosts (also with a path), `*.example.com` and `localhost:*` are still
+  accepted (IGNIS-055.1).
+- ⚠ `/files` serves SVG with `Content-Disposition: attachment` (type `image/svg+xml` and
+  `Content-Security-Policy: sandbox` unchanged): a direct link to an `.svg`, including the open-in-new-tab link in
+  the file manager, downloads instead of displaying uploaded markup under the service domain. Responses already
+  cached keep the old headers for up to 24 h (IGNIS-055.2).
+- ⚠ `Signing.textValue` throws `StateError` without a usable `IGNIS_KEY` (same rule as `Crypto.available`) instead
+  of signing with the empty-string key; scripts, workers and tests that sign outside `Ignis.start` must set
+  `IGNIS_KEY`. The signing key no longer depends on the hex letter case of `IGNIS_KEY`: signatures made with a
+  lower-case key are unchanged, a key written in upper or mixed case gets new signatures (pending flash messages and
+  app-signed links from before the upgrade stop verifying) (IGNIS-055.3).
+- ⚠ An `IGNIS_TRUSTED_PROXIES` entry that is an IPv4-mapped CIDR in hex form (e.g. `::ffff:0:0/96`) is refused at
+  start with "invalid prefix length", like the dotted form already was — write the IPv4 CIDR instead (IGNIS-055.3).
+- ⚠ `CustomerAccounts.setPassword` returns `Enter a valid e-mail address.` for a malformed e-mail (was a Polish
+  literal) (IGNIS-055.3).
+- The customer per-address rate-limit keys `rl:clogin:ip:*` and `rl:reset:ip:*` hold a SHA-256 digest instead of the
+  raw address, like the panel keys; the in-flight counters restart once on upgrade (IGNIS-055.3).
+- ⚠ The code that confirms TOTP enrolment is recorded as the last accepted counter (`2fa-last:<login>`), so it
+  cannot pass sign-in again within its ±1 step window; an account that enrols and signs in again within about 90 s
+  must wait for the next code (IGNIS-055.4).
+- ⚠ `Orm.insertSql` / `upsertSql` / `updateSql` return SQL with quoted identifiers. Lower-case names hit the same
+  tables and columns as before. On a hand-made table (`IGNIS_SCHEMA=none`) a mixed-case or schema-qualified table
+  name, or a camelCase field whose column was created unquoted (`createdAt` → `createdat`), no longer accepts ORM
+  writes — rename to the exact name (`ALTER TABLE … RENAME COLUMN createdat TO "createdAt"`); reads of such a field
+  never worked (IGNIS-055.6).
+- ⚠ Start-up indexes chosen by column name (`service`, `hash`, `message_id`, `path`, `action`, `target`, `actor`)
+  are created on an application table only when the auto-schema creates that table; an application table that
+  already exists no longer gets `CREATE INDEX` at start-up (it would block writes on a large table). Core tables keep
+  exactly the same indexes, also on an existing database (IGNIS-055.6).
+- ⚠ Minimum Dart SDK is 3.13 (`sdk: ^3.13.0`). The dependencies (jinja 0.7, analyzer 14) already required it — nothing
+  resolved on 3.11 / 3.12; the constraint, the README and the comments now say so (IGNIS-055.7).
+
+### Added
+
+- `Ignis.start(secretFields: [...])` — exact form field names (any case) the application adds to the secret-name
+  heuristic: their values are stored as `(hidden)` in the audit log and are not echoed back in the 422 form
+  (IGNIS-055.1).
+- `IGNIS_REDIS_USER` — Redis 6+ ACL user, sent as `AUTH user pass`; unset keeps `AUTH pass` (the `default` user).
+  Ignored when `IGNIS_REDIS_PASS` is empty (IGNIS-055.2).
+- An unreadable ciphertext (wrong `IGNIS_KEY`, corrupted value, another field's ciphertext) is reported on stderr
+  once per field context per process — `Ignis crypto: ciphertext unreadable (<context>)`; the value still reads as
+  empty and is never logged (IGNIS-055.3).
+- `Permissions.dropSettings(service)` — drops the settings cache of a service and bumps its generation; `bin/rekey`
+  and `bin/purge` use it (IGNIS-055.5).
+
+### Fixed
+
+- A request header sent as two lines (`Accept-Language`, `X-Forwarded-For`, `Origin`,
+  `Access-Control-Request-Headers`, `Content-Encoding`, `HX-Request`, `X-Ignis-Live`, and `If-None-Match` /
+  `Accept-Encoding` on static files) no longer throws: the values are read joined with `, `. Two `Accept-Language`
+  lines used to end in an empty `200` with two stack traces in the log — without signing in — and a proxy chain
+  adding `X-Forwarded-For` as a second line got a 500 on every request (IGNIS-055.1).
+- ⚠ On a tenant's own domain the front-to-panel redirect takes only `/admin` and `/admin/…`; front paths such as
+  `/administracja`, `/admin-foo` or `/admin.txt` are no longer redirected to `admin.<domain>` (IGNIS-055.1).
+- `serveMount` checks the path for `..` / empty before touching the file system — a `%2e%2e` path used to be stat-ed
+  outside the mount directory before the 404 (nothing was disclosed) (IGNIS-055.1).
+- ⚠ Audit log search treats `%`, `_` and `\` in the phrase as literal characters (they were ILIKE wildcards; a
+  phrase ending in `\` was an invalid pattern) (IGNIS-055.1).
+- ⚠ `IGNIS_PORT`, `IGNIS_DB_PORT`, `IGNIS_DB_POOL`, `IGNIS_REDIS_PORT` and `IGNIS_S3_PORT` are validated by
+  `Engine.parseEnvInt` like the other integer variables: a typo or a value below 1 (below 0 for `IGNIS_PORT`) stops
+  with an error that names the variable — before: an anonymous `FormatException`, and pool 0 / negative failed
+  inside the driver. A blank value now means the default. `IGNIS_REDIS_PORT` is checked at start
+  (IGNIS-055.1, IGNIS-055.2).
+- ⚠ `Storage.read` waits for the object at most `IGNIS_S3_TIMEOUT_S` (like upload and deleteFile) — a storage that
+  accepted the connection and never answered pinned an in-flight slot per `/files` request until the node answered
+  503 to everything. The slot is now freed after the deadline and the node recovers by itself. With the defaults the
+  client still sees a dropped connection at the 15 s short request deadline (60 s storage deadline); `/files` answers
+  404 only when `IGNIS_S3_TIMEOUT_S` is shorter than that. Application code calling `Storage.read` can now get a
+  `TimeoutException`. The body stream after the headers is not covered (the request deadline ends it) (IGNIS-055.2).
+- A trusted proxy written as an IPv4-mapped address in upper case or hex (`::FFFF:10.0.0.2`, `::ffff:a00:2`) is
+  recognised, both in `X-Forwarded-For` and in `IGNIS_TRUSTED_PROXIES`; before, such an XFF entry was returned as the
+  client and such a config entry passed validation but never matched (IGNIS-055.3).
+- `CustomerAccounts.resetToken` performs the same Redis write for an unknown address as for an existing account, so
+  response time no longer differs by one Redis round trip; the decoy token is never returned and cannot be redeemed
+  (it keeps the typed address in Redis for one hour, bounded by the reset limits) (IGNIS-055.3).
+- Panel sign-in, step two: the code step repeats the "account belongs to the service of this domain" check before
+  the attempt counters — a half-token of another service's account no longer yields a session or a `login_2fa ok`
+  audit entry on the platform host, and no longer burns the account's `2fa-fail:` counter from a foreign host
+  (IGNIS-055.4).
+- Settings: the `section` parameter is URL-encoded in the redirect after `file_delete` (IGNIS-055.4).
+- The settings cache (`settings:<service>`) can no longer be refilled with old values: `saveSetting` bumps a
+  generation (`{settings:<service>}:gen`, same Redis Cluster hash slot) together with the drop, and `settings()`
+  writes the cache only while that generation is unchanged — before, a read that started before a save could put the
+  old settings back for the 60 s TTL on every node. A retried drop bumps the generation too (IGNIS-055.5).
+- ⚠ `Permissions.settings()` inside a transaction that has called `saveSetting` (or written a `@Cached` entity)
+  reads the database and leaves Redis alone: it returns the transaction's own value (before, a cache hit returned
+  the old one) and an uncommitted value never reaches the cache — correct values, a few extra queries on such
+  requests (IGNIS-055.5).
+- The ORM (`Orm.save` / `insert` / `upsert` / `read` / `readAll` / `delete`) quotes table and column names the same
+  way the auto-schema DDL does, so an entity whose table or field is a reserved word (`order`, `limit`) or camelCase
+  (`createdAt`) works; the table-existence check of the auto-schema quotes the name too, so a mixed-case table is no
+  longer created a second time (or reported missing in `validate`) (IGNIS-055.6).
+- Docs follow the code: SECURITY.md no longer says `Orm.readAll` / `CustomerAccounts.list` have no `LIMIT`; stale
+  jinja 0.6 comments; `Orm.pick` doc states that `sql` is a literal from code and every request value goes through
+  `params`; the node's HSTS header has no `includeSubDomains` on purpose; new "Known gaps" rows (`/files` without a
+  per-address limit, sign-in counter not cleared on success) and "Notes for app authors" (a system domain is the
+  platform context for every page; CORS preflight) (IGNIS-055.7).
+
 ## 0.5.4 — 2026-11-27
 
 ### Changed
