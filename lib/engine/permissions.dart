@@ -18,7 +18,8 @@
 //  or grant calls invalidate() — otherwise revoking access would take effect with a delay.
 //  IGNIS-052.6: invalidate() also bumps a per-user generation (`permgen:{<user>}`, same hash slot) and the cache
 //  write is a compare-and-set on it — a database read that started before the change cannot put the old
-//  permissions back after the invalidation.
+//  permissions back after the invalidation. IGNIS-055: the settings cache (`settings:<service>`) is guarded the same
+//  way, with the generation in `{settings:<service>}:gen` (same hash slot).
 // ============================================================================
 
 import 'dart:async';
@@ -117,23 +118,25 @@ class Permissions {
     if (gen == null) return u;
     await debugBeforeCacheWrite?.call();
     try {
-      // SET only while no invalidation happened since the read started
-      await Redis.cmd([
-        'EVAL',
-        "if (redis.call('GET', KEYS[2]) or '') == ARGV[1] then "
-            "return redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) end return 0",
-        '2',
-        _key(username),
-        _genKey(username),
-        gen,
-        jsonEncode(u.toJson()),
-        '$_ttlCache',
-      ]);
+      await _setIfGen(_key(username), _genKey(username), gen, jsonEncode(u.toJson()), _ttlCache);
     } catch (e) {
       _logRedis('permission cache not written', e);
     }
     return u;
   }
+
+  /// SET [key] only while [genKey] still holds [gen] — no invalidation happened since the read started.
+  static Future<void> _setIfGen(String key, String genKey, String gen, String value, int ttl) => Redis.cmd([
+        'EVAL',
+        "if (redis.call('GET', KEYS[2]) or '') == ARGV[1] then "
+            "return redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) end return 0",
+        '2',
+        key,
+        genKey,
+        gen,
+        value,
+        '$ttl',
+      ]);
 
   /// Drops the permission cache — CALL after every change of a package/grant/assignment.
   /// Without [username] — for all back-office accounts (e.g. after a catalog change).
@@ -145,15 +148,17 @@ class Permissions {
   /// old permissions in the cache for [_ttlCache].
   static Future<void> invalidateMany(List<String> logins) => Db.afterTransaction(() => _del(logins, _ttlCache));
 
-  /// One user: INCR the generation (TTL = cache TTL, outlives any in-flight read) and DEL the entry, atomically.
-  static Future<void> _invalidateOne(String login) => Redis.cmd([
+  /// One entry: INCR the generation (TTL = [_ttlCache], outlives any in-flight read) and DEL the entry, atomically.
+  static Future<void> _drop(String key, String genKey) => Redis.cmd([
         'EVAL',
         "redis.call('INCR', KEYS[2]) redis.call('EXPIRE', KEYS[2], ARGV[1]) return redis.call('DEL', KEYS[1])",
         '2',
-        _key(login),
-        _genKey(login),
+        key,
+        genKey,
         '$_ttlCache',
       ]);
+
+  static Future<void> _invalidateOne(String login) => _drop(_key(login), _genKey(login));
 
   static Future<void> _invalidateAll(List<String> logins) async {
     await Future.wait([for (final l in logins) _invalidateOne(l)]);
@@ -174,10 +179,10 @@ class Permissions {
     }
   }
 
-  /// Drops one queued Redis key: a permission entry with its generation bump, anything else with a plain DEL.
+  /// Drops one queued Redis key (a permission entry or a settings entry), each with its generation bump.
   static Future<void> _dropKey(String key) => key.startsWith('perm:{') && key.endsWith('}')
       ? _invalidateOne(key.substring(6, key.length - 1))
-      : Redis.del(key);
+      : _drop(key, _settingsGen(key));
 
   static const retryEvery = Duration(seconds: 1);
   static const retryMax = Duration(seconds: 30);
@@ -657,6 +662,12 @@ class Permissions {
 
   // ── site settings (key→value) ──
 
+  /// Generation of the settings cache entry [key] (`settings:<service>`); the tag puts it in the entry's hash slot.
+  static String _settingsGen(String key) => '{$key}:gen';
+
+  /// Drops the settings cache of [service] and bumps its generation, so a read in flight cannot put old values back.
+  static Future<void> dropSettings(int service) => _drop('settings:$service', _settingsGen('settings:$service'));
+
   /// Settings of ONE service. The parameter is required — with a default value
   /// one forgotten call would show a customer the platform configuration.
   /// [secrets] = false: no secret keys and no decryption — for the template model (PERF-A-2).
@@ -666,11 +677,17 @@ class Permissions {
     // only in node memory, never in Redis.
     final key = 'settings:$service';
     Map<String, String>? rawSettings;
-    try {
-      final raw = await Redis.get(key);
-      if (raw != null) rawSettings = (jsonDecode(raw) as Map).cast<String, String>();
-    } catch (e) {
-      _logRedis('settings cache not read', e);
+    String? gen; // generation before the database read; null = do not cache (Redis down, own write)
+    // a transaction that saved a setting reads its own row from the database and leaves the cache alone
+    if (!Db.hasCachedWrites) {
+      try {
+        final r = await Redis.cmd(['MGET', key, _settingsGen(key)]) as List;
+        gen = (r[1] as String?) ?? '';
+        final raw = r[0] as String?;
+        if (raw != null) rawSettings = (jsonDecode(raw) as Map).cast<String, String>();
+      } catch (e) {
+        _logRedis('settings cache not read', e);
+      }
     }
     if (rawSettings == null) {
       final r = await (await Db.connect()).execute(
@@ -678,10 +695,14 @@ class Permissions {
         parameters: {'u': service},
       );
       rawSettings = {for (final x in r) x[0] as String: (x[1] ?? '') as String};
-      try {
-        await Redis.setEx(key, jsonEncode(rawSettings), 60);
-      } catch (e) {
-        _logRedis('settings cache not written', e);
+      if (gen != null) await debugBeforeCacheWrite?.call();
+      // checked again: a save of this transaction that ran during the read made the SELECT see an uncommitted row
+      if (gen != null && !Db.hasCachedWrites) {
+        try {
+          await _setIfGen(key, _settingsGen(key), gen, jsonEncode(rawSettings), 60);
+        } catch (e) {
+          _logRedis('settings cache not written', e);
+        }
       }
     }
     // secrets (passwords, API keys) are stored encrypted — see crypto.dart. We decrypt ONLY
@@ -700,6 +721,7 @@ class Permissions {
     if (!secret && Crypto.looksEncrypted(value)) {
       throw const FormatException('The value looks like a ciphertext (enc:…) — it is not saved.');
     }
+    Db.noteCachedWrite(); // before the INSERT: a read that can see the uncommitted row must already see the mark
     await (await Db.connect()).execute(
       Sql.named('''INSERT INTO settings (id, key, value, service) VALUES (@i, @k, @v, @u)
                    ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value'''),
@@ -708,11 +730,11 @@ class Permissions {
         'v': secret ? Crypto.encrypt(value, context: '$service|$key') : value,
       },
     );
-    // after COMMIT — otherwise another node would rebuild the cache with the old value; a failed DEL goes to the
+    // after COMMIT — otherwise another node would rebuild the cache with the old value; a failed drop goes to the
     // same retry queue as the permission cache (the entry's TTL is 60 s)
     await Db.afterTransaction(() async {
       try {
-        await Redis.del('settings:$service');
+        await dropSettings(service);
       } catch (e) {
         _logRedis('settings cache not dropped, retrying', e);
         _queueRetry(['settings:$service'], 60);

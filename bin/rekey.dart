@@ -15,7 +15,7 @@ import 'dart:io';
 import 'package:ignis/engine/audit_log.dart';
 import 'package:ignis/engine/crypto.dart';
 import 'package:ignis/engine/db.dart';
-import 'package:ignis/engine/redis.dart';
+import 'package:ignis/engine/permissions.dart';
 import 'package:postgres/postgres.dart' show Sql;
 
 class _Count {
@@ -83,7 +83,7 @@ Future<(_Count, _Count)> _rekey() async {
   }
   // the settings cache holds raw ciphertexts for 60 s — drop it so nodes do not keep the old ones
   try {
-    await Redis.delMany([for (final s in services) 'settings:$s']);
+    await Future.wait([for (final s in services) Permissions.dropSettings(s)]);
   } catch (err) {
     stderr.writeln('  Redis: settings cache not cleared ($err) — it expires on its own within 60 s');
   }

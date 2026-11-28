@@ -3,6 +3,7 @@
 // Run: tool/pg_test.sh test/redis_cluster_pg_test.dart (needs only redis-server)
 import 'dart:io';
 
+import 'package:ignis/engine/permissions.dart';
 import 'package:ignis/engine/redis.dart';
 
 void check(String description, bool condition) {
@@ -64,6 +65,10 @@ Future<void> main(List<String> a) async {
     check('delMany deleted $k', await Redis.get(k) == null);
   }
   await Redis.delMany(const []);
+  // the settings cache entry and its generation are used in one EVAL / MGET — they must share a hash slot
+  await Permissions.dropSettings(1);
+  final pair = await Redis.cmd(['MGET', 'settings:1', '{settings:1}:gen']) as List;
+  check('settings entry and its generation share a slot (no CROSSSLOT)', pair[1] != null);
   print('\nALL PASSED');
   exit(0);
 }

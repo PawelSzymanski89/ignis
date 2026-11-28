@@ -132,8 +132,8 @@ Future<void> _main(List<String> a) async {
       await Redis.delMany([
         for (final t in customerSessions) 'csess:$t',
         for (final k in clients) 'csessuser:$id|$k',
-        'settings:$id',
       ]);
+      await Permissions.dropSettings(id);
     } catch (err) {
       stderr.writeln('  Redis: sessions/cache of #$id not cleared ($err) — they expire on their own after the TTL');
     }
