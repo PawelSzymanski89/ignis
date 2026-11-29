@@ -13,6 +13,7 @@
 // ============================================================================
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:postgres/postgres.dart' hide Type;
@@ -320,7 +321,12 @@ class Orm {
   static Future<String?> lock(String key) async {
     final value = Crypto.randomToken(16);
     for (var i = 0; i < 50; i++) {
-      if (await Redis.setNxEx(key, value, 5)) return value;
+      try {
+        if (await Redis.setNxEx(key, value, 5)) return value;
+      } catch (e) {
+        _logLock('not taken, writing without it', e);
+        return null;
+      }
       await Future.delayed(const Duration(milliseconds: 40));
     }
     // after ~2 s we give up (fail-open, so the request does not hang forever)
@@ -328,13 +334,30 @@ class Orm {
   }
 
   /// Releases the lock only if it is still ours — after the TTL expires someone else holds it.
-  static Future<void> unlock(String key, String value) async => Redis.cmd([
+  /// A Redis failure is logged and swallowed: the write is already done, and the 5 s TTL frees the key.
+  static Future<void> unlock(String key, String value) async {
+    try {
+      await Redis.cmd([
         'EVAL',
         "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
         '1',
         key,
         value,
       ]);
+    } catch (e) {
+      _logLock('not released, its TTL frees it', e);
+    }
+  }
+
+  static DateTime? _lockLogged;
+
+  /// stderr, at most once a minute per process — with Redis down every save would otherwise log the same line.
+  static void _logLock(String what, Object e) {
+    final now = DateTime.now();
+    if (_lockLogged != null && now.difference(_lockLogged!) < const Duration(minutes: 1)) return;
+    _lockLogged = now;
+    stderr.writeln('Ignis orm: entity lock $what — $e');
+  }
 }
 
 /// [Orm.save]/[Orm.upsert] with `ifUnchanged:` refused: the row changed (or appeared/disappeared) since the copy
