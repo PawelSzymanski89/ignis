@@ -1466,6 +1466,6 @@ final ig.IgnisRegistry ignisRegistry = ig.IgnisRegistry(
       'lib/pages/settings_page.dart',
       'lib/src/builder/registry_builder.dart',
     ],
-    sum: '2a881b1e787f8d8e9e05c4f1ad48ec784910d2eb432de838647ef0ff58b36d4e',
+    sum: '60cc8ea98c15ca412f50b82da48ac508edbb7970488998cc5d81f21779761744',
   ),
 );

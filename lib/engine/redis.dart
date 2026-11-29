@@ -41,12 +41,25 @@ class Redis {
     final host = env['IGNIS_REDIS_HOST'] ?? (throw StateError('Missing IGNIS_REDIS_HOST'));
     final port = Engine.parseEnvInt('IGNIS_REDIS_PORT', env['IGNIS_REDIS_PORT'], 6379);
     // TLS with certificate verification (system CAs) when IGNIS_REDIS_TLS=1 (SEC-A-18)
-    final cmd = await (env['IGNIS_REDIS_TLS'] == '1' ? rc.connectSecure(host, port) : rc.connect(host, port))
-        .timeout(_limit);
+    final connecting = env['IGNIS_REDIS_TLS'] == '1' ? rc.connectSecure(host, port) : rc.connect(host, port);
+    final Command cmd;
+    try {
+      cmd = await connecting.timeout(_limit);
+    } on TimeoutException {
+      // a connection that completes after the limit would otherwise stay open, unused
+      unawaited(connecting.then((_) => rc.close()).catchError((_) {}));
+      rethrow;
+    }
     final pass = env['IGNIS_REDIS_PASS'];
     if (pass != null && pass.isNotEmpty) {
       final user = env['IGNIS_REDIS_USER'] ?? '';
-      await cmd.send_object(['AUTH', if (user.isNotEmpty) user, pass]).timeout(_limit);
+      try {
+        await cmd.send_object(['AUTH', if (user.isNotEmpty) user, pass]).timeout(_limit);
+      } catch (_) {
+        // without closing, each next command opened a new socket and a wrong password filled maxclients
+        unawaited(rc.close().catchError((_) {}));
+        rethrow;
+      }
     }
     _rc = rc;
     _cmd = cmd;
