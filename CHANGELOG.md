@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.6 — Unreleased
+
+### Changed
+
+- ⚠ `Orm.save` of an existing row with Redis down (refused, timeout) goes ahead without the per-entity lock
+  instead of throwing, as the docs already said; a failed unlock after the write is swallowed (the 5 s TTL frees the
+  key), so it no longer rolls back a request whose UPDATE succeeded. Logged to stderr at most once a minute per
+  process. A `@Cached` entity still needs Redis for the cache invalidation (IGNIS-056.1).
+
+### Fixed
+
+- Redis client: a connection whose `AUTH` fails (`-WRONGPASS`) or times out is closed, and so is one that completes
+  after the connect limit — before, every next command opened a new socket and left the old one open, so a node
+  with a wrong password filled `maxclients` of the shared Redis (IGNIS-056.2).
+
 ## 0.5.5 — 2026-11-29
 
 Hardening after six external static reviews of 0.5.4. Every claim was checked against the code first; what was
