@@ -20,7 +20,7 @@ dependencies:
   # PostgreSQL driver.
   postgres: ^3.6.0
   # Password hashing: slow, salted bcrypt (brute-force resistant). Pure Dart.
-  bcrypt: ^1.1.3
+  bcrypt: ^1.2.2
   # sha256 for tokens and fingerprints (not for passwords).
   crypto: ^3.0.8
   # MinIO/S3 client — file storage.
