@@ -36,7 +36,7 @@ dependencies:
   pointycastle: ^4.0.0
   # Registry builder (package:ignis/builder.dart, build.yaml) — build time only: package:ignis/ignis.dart
   # does not import them, so they are not in the AOT binary.
-  analyzer: ^14.7.0
+  analyzer: ^14.8.0
   build: ^5.0.0
   dart_style: ^3.1.14
   glob: ^2.2.0
