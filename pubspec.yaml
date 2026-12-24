@@ -44,4 +44,4 @@ dependencies:
 
 dev_dependencies:
   # Runs the package's own builder (build.yaml) → lib/ignis_registry.g.dart — build time only.
-  build_runner: ^2.4.0
+  build_runner: ^2.17.2
